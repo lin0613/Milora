@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 from backend.services.catalog_sorting import sort_catalog_rows, sync_change_sort_key
-from backend.services.catalog_localization import public_localizations
+from backend.services.catalog_localization import LANGUAGE_FILES, public_localizations
 from backend.services.zzz_rewards import reward_rows
 
 SYNC_FIELDS = ("name", "condition", "version", "category", "reward", "hidden", "tags_json", "source_order")
@@ -178,6 +178,8 @@ def build_diff(
         if old is None and new is not None:
             kind = "added"
             fields = [{"field": field, "before": None, "after": new.get(field), "protected": False, "default_selected": True} for field in SYNC_FIELDS]
+            if new.get("localizations") and game_id in {"genshin", "hsr", "zzz", "wuwa", "nte"}:
+                fields.append({"field": "localizations", "before": {}, "after": new["localizations"], "protected": False, "default_selected": True})
             if game_id == "zzz":
                 fields.append({"field":"rewards","before":None,"after":new.get("rewards",[]),"protected":False,"default_selected":True})
         elif old is not None and new is None:
@@ -327,9 +329,14 @@ def default_selection_decisions(changes: Iterable[dict[str, Any]]) -> list[dict[
         fields = [
             str(field.get("field") or "")
             for field in (change.get("fields") or [])
-            if field.get("default_selected") and str(field.get("field") or "") in (*SYNC_FIELDS, "rewards")
+            if field.get("default_selected") and str(field.get("field") or "") in (*SYNC_FIELDS, "rewards", "localizations")
         ]
         fields = [field for field in fields if field]
+        before = (change.get("current") or {}).get("localizations") or {}
+        after = (change.get("candidate") or {}).get("localizations") or {}
+        if "localizations" in fields or change.get("type") == "added":
+            fields = [field for field in fields if field != "localizations"]
+            fields.extend(f"localizations:{code}" for code in LANGUAGE_FILES if before.get(code) != after.get(code))
         # A candidate decision without fields would be a false-positive success.
         if change.get("type") != "added" and not fields:
             continue
@@ -343,6 +350,24 @@ def default_selection_decisions(changes: Iterable[dict[str, Any]]) -> list[dict[
             "reason": "",
         })
     return result
+
+def _apply_selected_localizations(old: dict, new: dict, languages: list[str], *, fill_blank: bool = False) -> dict:
+    result = dict(old)
+    for language in languages:
+        incoming = new.get(language) or {}
+        if fill_blank:
+            existing = result.get(language) or {}
+            merged = {**incoming, **existing}
+            if "rewardNames" in incoming or "rewardNames" in existing:
+                merged["rewardNames"] = {**incoming.get("rewardNames", {}), **existing.get("rewardNames", {})}
+            if merged:
+                result[language] = merged
+        elif incoming:
+            result[language] = incoming
+        else:
+            result.pop(language, None)
+    return result
+
 
 def apply_decisions(
     current_rows: list[dict[str, Any]],
@@ -405,14 +430,31 @@ def apply_decisions(
         if not new:
             summary["unchanged_selected"] += 1
             continue
+        languages = decision.get("localization_languages")
+        explicit_languages = "localization_languages" in decision
+        if explicit_languages:
+            if not isinstance(languages, list) or any(not isinstance(code, str) or code not in LANGUAGE_FILES for code in languages):
+                raise ValueError(f"成就 {achievement_id} 的翻譯語言選取不正確。")
+            languages = list(dict.fromkeys(languages))
+            before_languages = (final.get(achievement_id) or {}).get("localizations") or {}
+            after_languages = new.get("localizations") or {}
+            if languages and ("localizations" not in allowed_fields or (
+                kind != "added" and not any(row.get("field") == "localizations" for row in change.get("fields") or [])
+            ) or any(before_languages.get(code) == after_languages.get(code) for code in languages)):
+                raise ValueError(f"成就 {achievement_id} 的選取語言不在本次翻譯差異中。")
+            new = {**new, "localizations": _apply_selected_localizations(
+                before_languages, after_languages, languages, fill_blank=action == "fill_blank")}
         if kind == "added":
             final[achievement_id] = new
             summary["added"] += 1
             added_fields = list(SYNC_FIELDS) + (["rewards"] if game_id == "zzz" else [])
+            if explicit_languages:
+                added_fields.append("localizations")
             summary["field_updates"] += len(added_fields)
             for field in added_fields:
                 summary["field_update_counts"][field] = int(summary["field_update_counts"].get(field, 0)) + 1
-            summary["applied_changes"].append({"change_id": change_id, "achievement_id": achievement_id, "action": action, "fields": added_fields})
+            summary["applied_changes"].append({"change_id": change_id, "achievement_id": achievement_id, "action": action, "fields": added_fields,
+                **({"expected_localizations": new["localizations"]} if explicit_languages else {})})
             continue
         old = dict(final.get(achievement_id) or new)
         fields = decision.get("fields")
@@ -424,6 +466,10 @@ def apply_decisions(
         elif not isinstance(fields, list):
             fields = [row["field"] for row in change.get("fields") or [] if row.get("default_selected")]
         fields = [str(field) for field in fields if field in allowed_fields]
+        if explicit_languages:
+            fields = [field for field in fields if field != "localizations"]
+            if languages:
+                fields.append("localizations")
         if action in {"candidate", "admin_override"} and not fields:
             raise ValueError(f"成就 {achievement_id} 未選擇任何可套用欄位。")
         actually_changed: list[str] = []
@@ -440,12 +486,15 @@ def apply_decisions(
             summary["translation_updates" if actually_changed == ["localizations"] else "modified"] += 1
             if action == "admin_override":
                 summary["admin_overrides"] += 1
-            summary["applied_changes"].append({"change_id": change_id, "achievement_id": achievement_id, "action": action, "fields": actually_changed})
+            summary["applied_changes"].append({"change_id": change_id, "achievement_id": achievement_id, "action": action, "fields": actually_changed,
+                **({"expected_localizations": old["localizations"]} if explicit_languages else {})})
         else:
             summary["unchanged_selected"] += 1
         summary["recorded_decisions"].append({
             "change_id": change_id, "achievement_id": achievement_id, "action": action,
-            "fields": fields, "reason": reason, "data_changed": bool(actually_changed),
+            "fields": ([field for field in fields if field != "localizations"] +
+                       [f"localizations:{code}" for code in languages]) if explicit_languages else fields,
+            "reason": reason, "data_changed": bool(actually_changed),
         })
 
     rows = sort_catalog_rows(game_id, final.values())

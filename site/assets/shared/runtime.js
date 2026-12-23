@@ -7,6 +7,23 @@
   const gameId=document.documentElement.dataset.gameId||(projectIndex>=0?(path[projectIndex+1]||''):'');
   const gameAliases={'wuthering-waves':'wuwa'};
   const canonicalGameId=value=>gameAliases[value]||value;
+  const hydrateGameCatalogVersion=async()=>{
+    if(!['wuwa','hsr','genshin','zzz','nte'].includes(gameId))return;
+    const label=document.getElementById('gameCatalogVersion');
+    if(!label)return;
+    const unavailable='版本資訊暫時無法取得｜有bug請回報';
+    try{
+      const response=await fetch(`/api/games/${encodeURIComponent(gameId)}/live-state`,{credentials:'same-origin',cache:'no-store'});
+      if(!response.ok)throw new Error(`HTTP ${response.status}`);
+      const payload=await response.json();
+      const rawVersion=payload.catalog_version;
+      const version=typeof rawVersion==='string'||typeof rawVersion==='number'?String(rawVersion).trim():'';
+      label.textContent=version?`目前更新到${version}版本｜有bug請回報`:unavailable;
+    }catch(error){
+      label.textContent=unavailable;
+      console.warn('Game catalog version hydration failed',error);
+    }
+  };
   const hydrateSharedGameUi=async()=>{
     try{
       const response=await fetch('/game-manifest.json',{credentials:'same-origin',cache:'no-store'});
@@ -39,16 +56,7 @@
     }catch(error){
       console.warn('Shared game UI hydration failed',error);
     }
-    if(['wuwa','hsr','genshin','zzz','nte'].includes(gameId))try{
-      const response=await fetch(`/api/games/${encodeURIComponent(gameId)}/live-state`,{credentials:'same-origin',cache:'no-store'});
-      if(!response.ok)throw new Error(`HTTP ${response.status}`);
-      const payload=await response.json();
-      const version=String(payload.catalog_version||'').trim();
-      const label=document.getElementById('gameCatalogVersion');
-      if(label&&version)label.textContent=`目前更新到${version}版本｜有bug請回報`;
-    }catch(error){
-      console.warn('Game catalog version hydration failed',error);
-    }
+    await hydrateGameCatalogVersion();
   };
   hydrateSharedGameUi();
   const hub={

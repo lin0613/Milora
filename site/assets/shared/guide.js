@@ -3,6 +3,16 @@
 
  const $=id=>document.getElementById(id);
  const guideUi=value=>window.MiloraGuideUI?.translate(value)||value;
+ const guideMetaCopy={
+  'zh-Hant':['{name}攻略｜milora','{game}成就「{name}」的攻略與投稿內容。'],
+  en:['{name} Guide | milora','Guide and submissions for the {game} achievement “{name}”.'],
+  ja:['{name}の攻略｜milora','{game}の実績「{name}」の攻略と投稿。'],
+  'zh-Hans':['{name}攻略｜milora','{game}成就「{name}」的攻略与投稿内容。'],
+  ko:['{name} 공략 | milora','{game} 업적 ‘{name}’의 공략과 제출 글입니다.']
+ };
+ for(const [language,[title,description]] of Object.entries(guideMetaCopy)){
+  window.MiloraI18n?.register(language,{'guide.metaTitle':title,'guide.metaDescription':description});
+ }
  const query=new URLSearchParams(location.search);
  const pathParts=location.pathname.split('/').filter(Boolean);
  const gameIds=['wuwa','hsr','genshin','zzz','nte'];
@@ -121,12 +131,19 @@
  }
  function renderPublished(){
   const published=state.payload?.published;
+  const content=$('guidePublishedContent');
   $('guideReadingSurface').hidden=!published;$('guideEmptyState').hidden=Boolean(published);
-  if(!published)return;
+  if(!published){content.replaceChildren();window.MiloraAchievementReveal?.observe(content);return}
   $('guideProviderLine').textContent=providerText(published);
   $('guidePublishedAt').textContent=published.reviewed_at?`發布於 ${formatTime(published.reviewed_at)}`:'';
-  $('guidePublishedContent').innerHTML=published.content_html||'';
-  hydrateSpoilers($('guidePublishedContent'));hydrateVideos($('guidePublishedContent'));
+  content.innerHTML=published.content_html||'';
+  hydrateSpoilers(content);hydrateVideos(content);
+  const revision=`${gameId}:${achievementId}:${published.id||'published'}:${published.updated_at||0}:${published.reviewed_at||0}`;
+  // Mark whole reading blocks without wrapping or modifying the saved article HTML.
+  [...content.children].forEach((node,index)=>{
+   if(node.matches('p,h1,h2,h3,h4,h5,h6,div,ul,ol,blockquote,figure,img,table,pre,hr'))node.dataset.scrollRevealKey=`guide:${revision}:${index}`;
+  });
+  window.MiloraAchievementReveal?.observe(content);
  }
  function renderOwnSubmission(){
   const submission=state.payload?.my_submission;
@@ -147,15 +164,25 @@
   $('guideEditorWorkspace').classList.toggle('queueOnly',!state.editorOpen);
   $('guideEditorSection').hidden=!state.editorOpen&&!pending.length;
  }
+ function renderAchievementHeader(){
+  const achievement=state.payload?.achievement;
+  if(!achievement)return;
+  const i18n=window.MiloraI18n;
+  const field=key=>i18n?.achievementLocalizedField?.(achievement,key)||achievement[key]||'';
+  const name=field('name'),condition=field('condition'),category=field('category');
+  const game=window.MiloraPublicText?.translate(achievement.game_name)||achievement.game_name;
+  const title=i18n?.t('guide.metaTitle',{name})||`${name}攻略｜milora`;
+  const description=i18n?.t('guide.metaDescription',{game,name})||`${game}成就「${name}」的攻略與投稿內容。`;
+  document.title=title;
+  $('guideAchievementName').textContent=name;
+  $('guideAchievementCondition').textContent=condition||'未提供成就說明';
+  if(condition)delete $('guideAchievementCondition').dataset.guideEmpty;else $('guideAchievementCondition').dataset.guideEmpty='true';
+  const meta=[[game,false],[category,true],[achievement.version?`版本 ${achievement.version}`:'',false],[`成就 ID ${achievement.id}`,false]];
+  $('guideAchievementMeta').innerHTML=meta.filter(([value])=>value).map(([value,isCategory])=>`<span${isCategory?' data-guide-category':''}>${esc(value)}</span>`).join('');
+  if(window.parent!==window)window.parent.postMessage({type:'achievement-hub-guide-meta',title,description},location.origin);
+ }
  function renderPage(){
-  const achievement=state.payload.achievement;
-  document.title=`${achievement.name}攻略｜遊戲成就紀錄器`;
-  $('guideAchievementName').textContent=achievement.name;
-  $('guideAchievementCondition').textContent=achievement.condition||'未提供成就說明';
-  if(achievement.condition)delete $('guideAchievementCondition').dataset.guideEmpty;else $('guideAchievementCondition').dataset.guideEmpty='true';
-  const meta=[achievement.game_name,achievement.category,achievement.version?`版本 ${achievement.version}`:'',`成就 ID ${achievement.id}`].filter(Boolean);
-  $('guideAchievementMeta').innerHTML=meta.map(value=>`<span>${esc(value)}</span>`).join('');
-  if(window.parent!==window)window.parent.postMessage({type:'achievement-hub-guide-meta',title:`${achievement.name}攻略｜遊戲成就紀錄器`,description:`${achievement.game_name}成就「${achievement.name}」的攻略與投稿內容。`},location.origin);
+  renderAchievementHeader();
   $('guideAchievementHeader').hidden=false;state.user=state.payload.user||null;
   $('guideEditButton').textContent=state.user?'編輯攻略':'登入後編輯攻略';
   $('guideEmptyEditButton').textContent=state.user?'編輯攻略':'登入後編輯攻略';
@@ -312,6 +339,7 @@
  $('guideEditButton').addEventListener('click',openEditor);$('guideEmptyEditButton').addEventListener('click',openEditor);
  $('guideCloseEditorButton').addEventListener('click',()=>closeEditor());$('guideCancelEditorButton').addEventListener('click',()=>closeEditor());
  $('guideSubmitButton').addEventListener('click',saveSubmission);
+ window.addEventListener('milora-language-change',renderAchievementHeader);
  if(!window.SUNEDITOR){
   $('guideEditButton').disabled=true;$('guideEmptyEditButton').disabled=true;
   loadGuide().then(()=>setNotice('攻略內容仍可閱讀，但編輯器載入失敗；請重新整理頁面。','error'));

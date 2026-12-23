@@ -21,12 +21,14 @@ import uuid
 import zipfile
 import threading
 import tempfile
+from xml.parsers import expat
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from functools import wraps
 from io import BytesIO
 import unicodedata
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
@@ -37,14 +39,17 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from backend.services.site_presence import HEARTBEAT_PATH, register_site_presence
 from starlette.datastructures import UploadFile
+from starlette.concurrency import run_in_threadpool
+from starlette.routing import Match
 try:
     from opencc import OpenCC
 except ImportError:  # Optional fallback for maintenance environments before dependencies are installed.
     class OpenCC:  # type: ignore[override]
         def __init__(self, _: str): pass
         def convert(self, value: str) -> str: return value
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 try:
     from openpyxl import Workbook, load_workbook
     from openpyxl.comments import Comment
@@ -69,7 +74,14 @@ from backend.services.governance_contract import (
 )
 from backend.services.sync_engine import apply_decisions as apply_sync_decisions, build_diff as build_sync_diff, default_selection_decisions as build_default_sync_selections, row_fingerprint as shared_catalog_fingerprint
 from backend.services.catalog_repository import normalize_catalog_rows, replace_catalog_rows
+from backend.services import wuwa_duplicate_completion as wuwa_completion
+from backend.services.capacity_monitor import CapacityMonitor, SCHEMA as CAPACITY_MONITOR_SCHEMA
+from backend.services.backup_inspection import BackupInspectionCache
+from backend.services.sync_preview_requests import PreviewRequests, PreviewBusy
 from backend.services.manual_localization import SCHEMA_SQL as MANUAL_LOCALIZATION_SCHEMA, overrides as manual_localization_overrides, merge as merge_manual_localizations, save as save_manual_localization
+from backend.services.redeem_game_identity import (SCHEMA_SQL as REDEEM_GAME_ALIAS_SCHEMA,
+    RenameError as RedeemGameRenameError, alias_metadata as redeem_alias_metadata,
+    rename_game as rename_redeem_game, resolve_alias as resolve_redeem_alias)
 from backend.services.catalog_sorting import catalog_sort_key, sort_catalog_rows, sync_change_sort_key
 from backend.services.official_id_model import (
     achievement_id_sort_key,
@@ -218,6 +230,7 @@ class ProgressBatch(BaseModel):
 
 class ProgressReplace(BaseModel):
     achievement_ids: list[str]
+    condition_fingerprints: dict[str,str] = Field(default_factory=dict)
 
 class AchievementFilterPreferencePayload(BaseModel):
     achievementSearch: str = Field(default="", max_length=300)
@@ -261,6 +274,13 @@ class CatalogRepairPayload(BaseModel):
 
 class AuditArchivePayload(BaseModel):
     reason: str = Field(min_length=3, max_length=1000)
+
+class AdminAuditIntentPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: str = Field(max_length=64)
+    target_id: str = Field(default="", max_length=128)
+    game_id: str = Field(default="", max_length=12)
+    succeeded: bool = True
 
 class AdminEmailUpdatePayload(BaseModel):
     email: EmailStr
@@ -328,6 +348,7 @@ class RedeemGamePayload(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 class RedeemGameUpdatePayload(BaseModel):
+    game_id: str | None = Field(default=None, min_length=2, max_length=40)
     name: str = Field(min_length=1, max_length=120)
     display_order: int = Field(default=0, ge=-100000, le=100000)
     enabled: bool = True
@@ -563,7 +584,7 @@ class ManagedSQLiteConnection(sqlite3.Connection):
         changed = self.total_changes > 0 and exc_type is None
         try:
             result = super().__exit__(exc_type, exc_value, traceback)
-            if changed:
+            if changed and not getattr(self, "audit_only", False):
                 publish_live_change()
             return result
         finally:
@@ -572,7 +593,42 @@ class ManagedSQLiteConnection(sqlite3.Connection):
 
 _live_revision_lock = threading.Lock()
 _live_public_revision = 0
+_live_audit_revision = 0
 _live_private_revision = 0
+_admin_live_actions: dict[tuple[str, str], int] = {}
+_admin_audit_context: ContextVar[dict[str, Any] | None] = ContextVar("admin_audit_context", default=None)
+_admin_audit_anonymous_seen: dict[tuple[str, str, int], float] = {}
+_admin_audit_anonymous_lock = threading.Lock()
+
+
+def _mark_admin_live_action(action: str, game_id: str, target_type: str, category: str) -> None:
+    """Record an existing audited mutation's invalidation, never audit another event."""
+    scopes: list[tuple[str, str]] = []
+    if target_type in {"achievement_category", "achievement_categories"}:
+        scopes.append((game_id, "categories"))
+    if target_type == "relation_group" or action in {"relation_resolution_completed", "relation_resolution_rollback"}:
+        scopes.append((game_id, "relations"))
+    if target_type in {"guide_submission", "achievement_guide"}:
+        scopes.append((game_id, "guides"))
+    if target_type == "achievement_report":
+        scopes.append(("", "reports"))
+    if target_type == "redeem_import_batch":
+        scopes.append(("", "redeem_imports"))
+    if action == "save_content_localization" and target_type == "redeem_game":
+        scopes.append(("", "redeem_codes"))
+    if action in {"create_block", "delete_block"}:
+        scopes.extend((("", "security"), ("", "users")))
+    if action in {"login", "logout", "delete_session", "force_logout", "reset_password", "change_own_password"}:
+        scopes.append(("", "users"))
+    if target_type == "email_log":
+        scopes.append(("", "email"))
+    if action in {"create_notification", "delete_notification"}:
+        scopes.append(("", "notifications"))
+    if category == "sync" and game_id:
+        scopes.append((game_id, "sync"))
+    # All game IDs are registry-validated by the mutating routes; do not key on content IDs.
+    for key in scopes:
+        _admin_live_actions[key] = _admin_live_actions.get(key, 0) + 1
 
 
 def publish_live_change(*, private_only: bool = False) -> None:
@@ -1125,6 +1181,9 @@ def _repair_wuwa_choice_group_progress(db: sqlite3.Connection) -> int:
 def _effective_achievement_count_for_ids(db: sqlite3.Connection, game_id: str, achievement_ids: list[str]) -> int:
     """一般與階段成就逐項計數；互斥成就同組只計一次。"""
     ids=list(dict.fromkeys(str(value or "").strip() for value in achievement_ids if str(value or "").strip()))
+    if game_id=="wuwa":
+        aliases=wuwa_completion.aliases(db)
+        ids=list(dict.fromkeys(aliases.get(aid,aid) for aid in ids))
     if not ids:
         return 0
     placeholders=','.join('?' for _ in ids)
@@ -1318,7 +1377,8 @@ def _effective_category_values(db: sqlite3.Connection, game_id: str) -> list[dic
             "category":category,
             "source_order":int(current["source_order"] if current else 10**9+len(values)),
         }
-    return sorted(values.values(),key=lambda row:(int(row["source_order"]),str(row["achievement_id"])))
+    hidden_duplicates=wuwa_completion.aliases(db) if game_id=="wuwa" else {}
+    return sorted((row for aid,row in values.items() if aid not in hidden_duplicates),key=lambda row:(int(row["source_order"]),str(row["achievement_id"])))
 
 
 def _achievement_category_alias_map(db: sqlite3.Connection, game_id: str) -> dict[str,str]:
@@ -1525,9 +1585,23 @@ def _restore_catalog_bytes(game_id: str, content: bytes) -> None:
 
 
 def init_db() -> None:
+    # Protect the first completion migration before any startup projection runs.
+    if DB_FILE.exists():
+        with connect_db() as db:
+            has_state_table=bool(db.execute("select 1 from sqlite_master where name='wuwa_duplicate_state'").fetchone())
+            already_migrated=has_state_table and wuwa_completion.load(db) is not None
+            has_progress_table=bool(db.execute("select 1 from sqlite_master where name='game_progress'").fetchone())
+            has_pair_progress=has_progress_table and bool(db.execute("select 1 from game_progress where game_id='wuwa' and achievement_id in (?,?) limit 1",wuwa_completion.IDS).fetchone())
+        if not already_migrated and has_pair_progress:
+            backup_dir=ROOT/"backups"
+            backup_dir.mkdir(parents=True,exist_ok=True)
+            _copy_sqlite_database(DB_FILE,backup_dir/f"migration-wuwa-duplicate-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}.db")
     with connect_db() as db:
         db.execute("PRAGMA journal_mode = WAL")
         db.execute(MANUAL_LOCALIZATION_SCHEMA)
+        db.execute(REDEEM_GAME_ALIAS_SCHEMA)
+        db.executescript(wuwa_completion.SCHEMA)
+        db.executescript(CAPACITY_MONITOR_SCHEMA)
         db.executescript("""
         create table if not exists users (
             id text primary key,
@@ -1538,6 +1612,14 @@ def init_db() -> None:
             role text not null default 'user',
             created_at integer not null,
             updated_at integer not null
+        );
+        create table if not exists private_space_permissions (
+            user_id text not null references users(id) on delete cascade,
+            feature text not null check(feature in ('todo','accounting','anime','books','meridian')),
+            enabled integer not null default 0 check(enabled in (0,1)),
+            updated_at integer not null,
+            updated_by text references users(id) on delete set null,
+            primary key(user_id,feature)
         );
         create table if not exists sessions (
             token_hash text primary key,
@@ -2640,6 +2722,11 @@ def init_db() -> None:
         if SITE_OWNER_EMAIL:
             admin_email = SITE_OWNER_EMAIL
             db.execute("update users set role='admin', is_active=1, updated_at=? where email_key=?", (now(), admin_email))
+        db.execute("insert or ignore into schema_migrations(name,applied_at,details_json) values(?,?,?)",
+                   ("2026-10-09-capacity-monitor-v1", now(), json.dumps({
+                       "tables":["system_health_alert_state","audit_capacity_samples"],
+                       "disk_threshold_gib":[10,5,1],"owner_notifications":True,"audit_auto_delete":False,
+                   },ensure_ascii=False)))
         cleanup(db)
 
 
@@ -2731,9 +2818,13 @@ def log_admin_action(
     error_message: str = "",
     actor_ip: str = "",
     locked: bool = False,
+    audit_only: bool = False,
 ) -> str:
+    global _live_audit_revision
     event_id = str(uuid.uuid4())
     with connect_db() as db:
+        if audit_only:
+            db.audit_only = True
         actor_email = ""
         if actor_user_id:
             row = db.execute("select email from users where id=?", (actor_user_id,)).fetchone()
@@ -2753,6 +2844,12 @@ def log_admin_action(
                 request_id[:100], backup_name[:255], error_message[:5000], 0, 1 if locked else 0, now(),
             ),
         )
+    with _live_revision_lock:
+        _live_audit_revision += 1
+        if not audit_only:
+            _mark_admin_live_action(action, game_id, target_type, category)
+    if (context := _admin_audit_context.get()) is not None:
+        context["written"].add(status)
     return event_id
 
 
@@ -2879,20 +2976,66 @@ def _remove_temporary_tree(path: Path, *, attempts: int = 8, delay_seconds: floa
     return last_error
 
 
+_capacity_monitor_instance = None
+_capacity_monitor_key = None
+_capacity_monitor_guard = threading.Lock()
+
+
+@contextmanager
+def connect_capacity_db():
+    # Internal samples/state must not publish a full-site live revision.
+    db = sqlite3.connect(DB_FILE, timeout=0.25)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("pragma foreign_keys=on")
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def capacity_monitor() -> CapacityMonitor:
+    global _capacity_monitor_instance, _capacity_monitor_key
+    key = (str(ROOT), str(DB_FILE), SITE_OWNER_EMAIL)
+    with _capacity_monitor_guard:
+        if _capacity_monitor_key != key or _capacity_monitor_instance is None:
+            _capacity_monitor_instance = CapacityMonitor(ROOT, DB_FILE, connect_capacity_db, SITE_OWNER_EMAIL, create_message_center_notification,
+                                                        on_notifications_changed=publish_live_change)
+            _capacity_monitor_key = key
+        return _capacity_monitor_instance
+
+
+def capacity_report() -> dict[str, Any]:
+    return capacity_monitor().check()
+
+
+def _record_backup_health(error: Exception | None = None) -> None:
+    try:
+        capacity_monitor().backup_result(error)
+    except Exception:
+        logging.getLogger(__name__).exception("Could not record backup health")
+
+
 def create_database_backup() -> Path:
     with BACKUP_OPERATION_GUARD:
-        backup_dir = ROOT / "backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        stamp=time.strftime('%Y%m%d-%H%M%S')
-        target=backup_dir/f"app-{stamp}.db"
-        suffix=1
-        while target.exists():
-            target=backup_dir/f"app-{stamp}-{suffix:02d}.db"
-            suffix+=1
-        _copy_sqlite_database(DB_FILE, target)
-        backups = sorted(backup_dir.glob("app-*.db"), key=lambda path: path.stat().st_mtime, reverse=True)
-        for old_backup in backups[30:]:
-            old_backup.unlink(missing_ok=True)
+        try:
+            backup_dir = ROOT / "backups"
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            stamp=time.strftime('%Y%m%d-%H%M%S')
+            target=backup_dir/f"app-{stamp}.db"
+            suffix=1
+            while target.exists():
+                target=backup_dir/f"app-{stamp}-{suffix:02d}.db"
+                suffix+=1
+            _copy_sqlite_database(DB_FILE, target)
+            backups = sorted(backup_dir.glob("app-*.db"), key=lambda path: path.stat().st_mtime, reverse=True)
+            for old_backup in backups[30:]:
+                old_backup.unlink(missing_ok=True)
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Database backup failed")
+            _record_backup_health(exc)
+            raise
+        _record_backup_health()
         return target
 
 
@@ -2958,6 +3101,7 @@ def enforce_blocklist(email_address: str, ip_address: str) -> None:
         kind=row["kind"]; value=row["value_key"]
         matched=(kind=="ip" and ip_address==value) or (kind=="email" and email_key==value) or (kind=="domain" and domain==value)
         if matched:
+            _audit_request_note(reason="來源或帳號受到封鎖")
             raise HTTPException(status_code=403,detail="此來源目前無法使用帳號功能。" + ((" 原因："+row["reason"]) if row["reason"] else ""))
 
 def create_notification(title: str, body: str, kind: str="info", link: str="", target_user_id: str | None=None, created_by: str | None=None) -> str:
@@ -2994,6 +3138,7 @@ def consume_rate_limit(action: str, key: str, limit: int, seconds: int) -> None:
         else:
             db.execute("insert into rate_limits(action,rate_key,window_start,count) values(?,?,?,?)", (action,key,bucket,count))
         if count > limit:
+            _audit_request_note(reason="超過操作頻率限制")
             raise HTTPException(status_code=429, detail="操作太頻繁，請等待最多 5 分鐘後再試。")
 
 
@@ -3053,6 +3198,8 @@ def require_user(request: Request) -> dict[str, Any]:
 
 def require_admin(request: Request) -> dict[str, Any]:
     user = require_user(request)
+    if (context := _admin_audit_context.get()) is not None:
+        context["actor"] = user
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="此功能僅限管理員使用。")
     return user
@@ -3194,7 +3341,14 @@ async def lifespan(app: FastAPI):
             message = "後端曾重新啟動，這個背景工作已中止；請重新產生預覽。"
             progress.update({"phase":"failed","message":message,"updated_at":now()})
             db.execute("update game_sync_preview_jobs set status='failed',progress_json=?,error_message=?,updated_at=? where id=?",(json.dumps(progress,ensure_ascii=False),message,now(),row["id"]))
-    yield
+    monitor_stop = threading.Event()
+    monitor_thread = threading.Thread(target=capacity_monitor().run, args=(monitor_stop,), name="system-capacity-monitor", daemon=True)
+    monitor_thread.start()
+    try:
+        yield
+    finally:
+        monitor_stop.set()
+        monitor_thread.join(timeout=2)
 
 app=FastAPI(title="遊戲成就紀錄器",docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=TRUSTED_HOSTS)
@@ -3212,7 +3366,14 @@ async def live_events(request: Request, private: bool = False):
 @app.get("/api/live-revision", include_in_schema=False)
 def live_revision(request: Request, private: bool = False):
     if private:
-        require_site_owner(request)
+        user=require_user(request)
+        if is_site_owner_email(str(user.get("email") or "")):
+            require_site_owner(request)
+        else:
+            with connect_db() as db:
+                allowed=db.execute("select 1 from private_space_permissions where user_id=? and enabled=1 limit 1",(str(user["id"]),)).fetchone()
+            if not allowed:
+                raise HTTPException(status_code=403,detail="尚未開通私人空間功能。")
     with _live_revision_lock:
         revision = str(_live_public_revision)
         if private:
@@ -3220,11 +3381,411 @@ def live_revision(request: Request, private: bool = False):
     return {"revision": revision}
 
 
-@app.middleware("http")
-async def security_middleware(request: Request, call_next):
+@app.get("/api/admin/audit-revision", include_in_schema=False)
+def audit_live_revision(request: Request):
+    require_admin(request)
+    with _live_revision_lock:
+        revision = str(_live_audit_revision)
+    return JSONResponse({"revision": revision}, headers={"Cache-Control": "no-store"})
+
+
+def _admin_live_table_exists(db: sqlite3.Connection, table: str) -> bool:
+    """Return whether an optional admin data table exists without touching its rows."""
+    try:
+        row = db.execute(
+            "select 1 from sqlite_master where type='table' and name=? limit 1", (table,)
+        ).fetchone()
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="管理即時狀態暫時無法讀取，請稍後重試。") from exc
+    return bool(row)
+
+
+def _admin_live_meta_revision(db: sqlite3.Connection, table: str, timestamp_sql: str, where: str = "", args: tuple = ()) -> str:
+    """Project metadata only; callers supply static SQL and parameterized values."""
+    if not _admin_live_table_exists(db, table):
+        return "0:0:0"
+    try:
+        row = db.execute(
+            f"select (select max({timestamp_sql}) from {table} {where}) as latest, "
+            f"(select max(rowid) from {table} {where}) as last_rowid", (*args, *args)
+        ).fetchone()
+        return f"{int(row['latest'] or 0)}:{int(row['last_rowid'] or 0)}"
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="管理即時狀態暫時無法讀取，請稍後重試。") from exc
+
+
+def _admin_live_game_meta_revision(db: sqlite3.Connection, game_id: str, table: str, timestamp_sql: str) -> str:
+    """Same as _admin_live_meta_revision, scoped to a game where supported."""
+    return _admin_live_meta_revision(db, table, timestamp_sql, "where game_id=?", (game_id,))
+
+
+def _admin_live_db_revision(db: sqlite3.Connection, scope: str) -> str:
+    """Read an existing trigger-maintained revision; never creates or updates it."""
+    try:
+        row = db.execute(
+            "select revision,updated_at from live_revisions where scope=?", (scope,)
+        ).fetchone()
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="管理即時狀態暫時無法讀取，請稍後重試。") from exc
+    if not row:
+        return "0:0"
+    return f"{int(row['revision'] or 0)}:{int(row['updated_at'] or 0)}"
+
+
+def _admin_live_game_revision(db: sqlite3.Connection, game_id: str, scope: str) -> str:
+    """Read a trigger-maintained per-game revision, with a stable absent value."""
+    try:
+        row = db.execute(
+            "select revision,updated_at from game_live_revisions where game_id=? and scope=?",
+            (game_id, scope),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="管理即時狀態暫時無法讀取，請稍後重試。") from exc
+    if not row:
+        return "0:0"
+    return f"{int(row['revision'] or 0)}:{int(row['updated_at'] or 0)}"
+
+
+def _admin_live_guide_revision(db: sqlite3.Connection, game_id: str | None = None) -> str:
+    """Combine published and review guide timestamps without exposing guide content."""
+    parts = []
+    if game_id is None:
+        parts.extend((
+            _admin_live_meta_revision(db, "achievement_guide_submissions", "updated_at"),
+            _admin_live_meta_revision(db, "achievement_guides", "updated_at"),
+            _admin_live_meta_revision(db, "guide_media", "created_at"),
+        ))
+    else:
+        parts.extend((
+            _admin_live_game_meta_revision(db, game_id, "achievement_guide_submissions", "updated_at"),
+            _admin_live_game_meta_revision(db, game_id, "achievement_guides", "updated_at"),
+        ))
+    return "|".join(parts)
+
+
+def _admin_live_sync_revision(db: sqlite3.Connection, game_id: str) -> str:
+    """Track preview/job/source status using indexed timestamps, not source payloads."""
+    parts = [
+        _admin_live_game_meta_revision(db, game_id, "game_sync_previews", "created_at"),
+        _admin_live_game_meta_revision(db, game_id, "game_sync_preview_jobs", "updated_at"),
+    ]
+    if _admin_live_table_exists(db, "source_sync_history"):
+        parts.append(_admin_live_game_meta_revision(db, game_id, "source_sync_history", "coalesce(rolled_back_at,created_at)"))
+    return "|".join(parts)
+
+
+@app.get("/api/admin/live-state", include_in_schema=False)
+def admin_live_state(request: Request):
+    """Return lightweight admin revisions used to refresh only changed panels.
+
+    This endpoint intentionally returns opaque revisions only (timestamps and
+    row identifiers, never business payloads).  It does not
+    return user, ticket, mail, guide, redeem, source, or sync-preview payloads,
+    and it performs no writes, imports, preview generation, or sync operations.
+    """
+    require_admin(request)
+    with _live_revision_lock:
+        action_state = _admin_live_actions.copy()
+        audit_revision = _live_audit_revision
+    with connect_db() as db:
+        revisions = {
+            "users": _admin_live_db_revision(db, "users"),
+            "announcements": _admin_live_db_revision(db, "announcements"),
+            "notifications": _admin_live_meta_revision(db, "message_center_items", "created_at", "where item_type='notification'"),
+            "redeem_codes": _admin_live_db_revision(db, "redeem_codes"),
+            "support": _admin_live_db_revision(db, "support"),
+            "reports": _admin_live_db_revision(db, "reports"),
+            "audit": str(audit_revision),
+            "backups": "0:0",
+            "email": _admin_live_meta_revision(db, "email_logs", "created_at"),
+            "health": "|".join((
+                _admin_live_meta_revision(db, "system_health_alert_state", "checked_at"),
+                _admin_live_meta_revision(db, "audit_capacity_samples", "collected_at"),
+            )),
+            "security": _admin_live_meta_revision(db, "blocked_entries", "created_at"),
+            "guides": _admin_live_guide_revision(db),
+            "redeem_imports": _admin_live_meta_revision(db, "redeem_import_batches", "coalesce(rolled_back_at,completed_at,created_at)"),
+        }
+        # Directory mtime changes when a backup is created or rotated.  Do not
+        # hash or inspect every backup file on a polling request.
+        backup_dir = ROOT / "backups"
+        try:
+            stat = backup_dir.stat()
+            revisions["backups"] = f"{int(stat.st_mtime_ns)}:{int(stat.st_size)}"
+        except OSError:
+            revisions["backups"] = "0:0"
+
+        games: dict[str, dict[str, str]] = {}
+        for project in enabled_projects():
+            game_id = str(project.get("id") or "").strip()
+            if not game_id:
+                continue
+            catalog_revision = _admin_live_game_revision(db, game_id, "catalog")
+            games[game_id] = {
+                "catalog": catalog_revision,
+                "achievements": catalog_revision,
+                # Categories and relations are separate admin panels.  Keep
+                # their revisions independent so a category edit never causes
+                # an unrelated catalog panel to reload.
+                "categories": _admin_live_game_meta_revision(db, game_id, "game_achievement_categories", "updated_at"),
+                "relations": _admin_live_game_meta_revision(db, game_id, "game_achievement_choice_groups", "updated_at"),
+                "stats": _admin_live_game_revision(db, game_id, "stats"),
+                "reports": _admin_live_game_revision(db, game_id, "reports"),
+                "guides": _admin_live_guide_revision(db, game_id),
+                "sync": _admin_live_sync_revision(db, game_id),
+            }
+        for (game_id, topic), revision in action_state.items():
+            target = games.get(game_id, {}) if game_id else revisions
+            if topic in target:
+                target[topic] = f"{target[topic]}|{revision}"
+    return JSONResponse(
+        {"ok": True, "revisions": revisions, "games": games},
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
+_ADMIN_AUDIT_MUTATIONS = {"POST", "PUT", "PATCH", "DELETE"}
+_ADMIN_AUDIT_INTENT_PATH = "/api/admin/audit-intents"
+_ADMIN_AUDIT_READS = {
+    "admin_user_sessions": ("view_user_sessions", "查看帳號登入階段", "security", "user", "user_id"),
+    "admin_user_progress_summary": ("view_user_progress", "查看帳號成就進度摘要", "security", "user", "user_id"),
+    "admin_redeem_import_batch_detail": ("view_redeem_import_batch", "查看兌換碼匯入批次明細", "redeem", "redeem_import_batch", "batch_id"),
+    "admin_redeem_excel_template": ("generate_redeem_excel_template", "下載兌換碼 Excel 範例", "redeem", "", ""),
+}
+_ADMIN_AUDIT_ROUTE_LABELS = {
+    "admin_check_backup": ("check_database_backup", "檢查資料庫備份", "system"),
+    "admin_backup_database": ("backup_database", "建立資料庫備份", "system"),
+    "admin_restore_backup": ("restore_database_backup", "還原資料庫備份", "system"),
+    "admin_delete_backup": ("delete_database_backup", "刪除資料庫備份", "system"),
+    "admin_delete_all_backups": ("delete_all_database_backups", "刪除全部資料庫備份", "system"),
+    "apply_game_official_achievements": ("apply_official_achievements", "套用官方成就同步", "sync"),
+    "preview_game_official_achievements": ("preview_official_achievements", "建立官方成就同步預覽", "sync"),
+    "governance_create_scan": ("governance_scan_requested", "開始成就資料治理掃描", "catalog"),
+    "login": ("login_blocked", "登入未完成", "security"),
+}
+_ADMIN_AUDIT_REASONS = {
+    400: "操作條件或輸入不符", 401: "尚未登入或登入狀態已失效", 403: "權限或存取條件不符",
+    404: "找不到操作目標", 405: "此操作不開放", 409: "安全規則阻擋、資料衝突或作業忙碌",
+    410: "操作目標已過期", 413: "資料超過大小限制", 422: "輸入資料未通過驗證",
+    429: "超過操作頻率限制", 503: "服務暫時無法完成操作",
+}
+_ADMIN_AUDIT_FAILED = {"failed", "failure", "error", "blocked", "recovery_failed", "partial", "partial_failed"}
+_LEGACY_AUDIT_VIEW = "view_audit_detail"
+_ROUTINE_ADMIN_AUDIT_READS = frozenset({"view_redeem_import_batch", "generate_redeem_excel_template"})
+_ROUTINE_ADMIN_AUDIT_INTENTS = frozenset({"view_support_ticket", "view_guide_submission"})
+_ADMIN_AUDIT_INTENTS = {
+    "view_support_ticket": ("查看客服單明細", "administration", "support_ticket"),
+    "view_guide_submission": ("查看攻略投稿明細", "content", "guide_submission"),
+    "copy_audit_detail": ("複製操作紀錄詳細資料", "audit", "audit_log"),
+    "export_sync_preview": ("匯出同步差異 JSON", "sync", "sync_preview"),
+    "export_source_diagnostics": ("匯出同步來源診斷", "sync", "sync_preview"),
+    "export_governance_report": ("匯出成就治理檢查報告", "catalog", "governance_scan"),
+    "run_health_check": ("執行系統健康檢查", "system", ""),
+}
+_ADMIN_AUDIT_ROUTE_GROUPS = {
+    "users": ("帳號管理", "security"), "blocks": ("封鎖名單", "security"),
+    "announcements": ("公告", "content"), "notifications": ("站內通知", "content"),
+    "support": ("客服單", "administration"), "achievement-reports": ("成就回報", "catalog"),
+    "achievement-categories": ("成就分類", "catalog"), "achievements": ("成就", "catalog"),
+    "redeem": ("兌換碼", "redeem"), "email": ("郵件", "system"), "email-logs": ("郵件紀錄", "system"),
+    "official-achievements": ("官方成就同步", "sync"), "source-test": ("測試同步來源", "sync"),
+    "catalog": ("成就目錄", "catalog"), "relation-groups": ("關聯成就", "relations"),
+    "relations": ("關聯成就", "relations"), "governance": ("成就資料治理", "catalog"),
+    "guide-submissions": ("攻略投稿", "content"), "localizations": ("翻譯", "content"),
+    "system": ("系統管理", "system"), "audit-logs": ("操作紀錄", "audit"),
+}
+
+
+def _audit_admin_route(path: str) -> bool:
+    return path.startswith("/api/admin/") or bool(re.match(r"^/api/games/[^/]+/admin/", path))
+
+
+def _audit_should_track(request: Request) -> bool:
+    path, method = request.url.path, request.method
+    if method in _ADMIN_AUDIT_MUTATIONS:
+        return _audit_admin_route(path) or path in {"/api/auth/login", "/api/private/portal/settings/permissions"}
+    return method == "GET" and (
+        bool(re.fullmatch(r"/api/admin/users/[^/]+/(sessions|progress-summary)", path))
+        or bool(re.fullmatch(r"/api/admin/redeem/import/batches/[^/]+", path))
+        or path == "/api/admin/redeem/import/excel-template"
+    )
+
+
+def _audit_safe_path_id(value: Any) -> str:
+    # Do not store values from arbitrary URL segments or any session identifier.
+    text = str(value or "")
+    return text if re.fullmatch(r"(?:[0-9]{1,12}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", text) else ""
+
+
+def _audit_backup_filename(value: str) -> str:
+    return value if re.fullmatch(r"app-[0-9]{8}-[0-9]{6}(?:-[0-9]{2})?\.db", value) else ""
+
+
+def _audit_default_operation(method: str, template: str) -> tuple[str, str, str]:
+    group = template.split("/admin/", 1)[-1].split("/", 1)[0]
+    label, category = _ADMIN_AUDIT_ROUTE_GROUPS.get(group, ("後台資料", "administration"))
+    verb = {"DELETE": "刪除", "PATCH": "修改", "PUT": "儲存"}.get(method, "執行")
+    return "admin_operation_result", f"{verb}{label}", category
+
+
+def _audit_allow_anonymous(ip: str, path: str, status: int) -> bool:
+    # Record the first unauthenticated denial, not every repeat from an internet scanner.
+    stamp = time.monotonic()
+    key = (ip, path, status)
+    with _admin_audit_anonymous_lock:
+        if _admin_audit_anonymous_seen.get(key, -60.0) + 60 > stamp:
+            return False
+        if len(_admin_audit_anonymous_seen) >= 512:
+            expired = [item for item, at in _admin_audit_anonymous_seen.items() if at + 60 <= stamp]
+            for item in expired:
+                _admin_audit_anonymous_seen.pop(item, None)
+            if len(_admin_audit_anonymous_seen) >= 512:
+                return False
+        _admin_audit_anonymous_seen[key] = stamp
+        return True
+
+
+def _audit_finish_request(request: Request, context: dict[str, Any], code: int) -> None:
+    if context.get("skip_audit"):
+        return
+    blocked = 400 <= code < 500
+    failed = code >= 400
+    if (failed and context["written"] & _ADMIN_AUDIT_FAILED) or (not failed and context["written"]):
+        return
+    route = request.scope.get("route")
+    # Origin rejection happens before the router runs; match a registered route without dispatching it.
+    if route is None and context.get("reason") == "來源驗證不符":
+        route = next((item for item in app.routes if item.matches(request.scope)[0] == Match.FULL), None)
+    template = getattr(route, "path", "")
+    handler = getattr(route, "name", "")
+    if not template:
+        return
+    audit_read = _ADMIN_AUDIT_READS.get(handler)
+    if request.method == "GET" and not audit_read:
+        return
+    if audit_read and not failed and context.get("outcome") not in _ADMIN_AUDIT_FAILED and audit_read[0] in _ROUTINE_ADMIN_AUDIT_READS:
+        # Successful routine reads need no audit row; keep permission denials and errors.
+        return
+    if template == "/api/auth/login" and not failed:
+        return
+    if not audit_read and not _audit_admin_route(template) and template not in {
+        "/api/auth/login", "/api/private/portal/settings/permissions",
+    }:
+        return
+    actor = None if template == "/api/auth/login" else context.get("actor") or current_user(request)
+    actor_id = str(actor["id"]) if actor else None
+    ip = client_ip(request)
+    if not actor_id and (not failed or not _audit_allow_anonymous(ip, template, code)):
+        return
+    params = request.scope.get("path_params", {})
+    game = str(params.get("game_id") or context.get("game_id") or "")
+    if game not in {"wuwa", "hsr", "genshin", "zzz", "nte"}:
+        game = ""
+    if audit_read:
+        action, label, category, target_type, param = audit_read
+        target_id = _audit_safe_path_id(params.get(param))
+    else:
+        fallback = _audit_default_operation(request.method, template)
+        action, label, category = _ADMIN_AUDIT_ROUTE_LABELS.get(handler, fallback)
+        target_type = context.get("target_type", "")
+        target_id = context.get("target_id", "")
+        if not target_id:
+            for param, kind in (("ticket_id", "support_ticket"), ("user_id", "user"),
+                                ("achievement_id", "achievement"), ("batch_id", "batch"), ("log_id", "audit_log")):
+                if found := _audit_safe_path_id(params.get(param)):
+                    target_id, target_type = found, kind
+                    break
+    reason = context.get("reason") or (_ADMIN_AUDIT_REASONS.get(code, "操作執行失敗") if failed else "")
+    metadata = {"method": request.method, "route": template, "http_status": code}
+    if reason:
+        metadata["reason"] = reason
+    if context.get("recovered"):
+        metadata["data_restored"] = True
+    if context.get("audit_metadata"):
+        metadata.update(context["audit_metadata"])
+    status = context.get("outcome") or ("blocked" if blocked else "failed" if failed else "success")
+    suffix = {"blocked": "已阻擋", "failed": "失敗", "pending": "已排入佇列", "recovery_failed": "失敗且回復未完成"}.get(status, "完成")
+    log_admin_action(
+        actor_id, action, category=category, status=status, game_id=game,
+        target_type=target_type, target_id=target_id, summary=f"{label}：{suffix}",
+        metadata=metadata, error_message=reason if status in _ADMIN_AUDIT_FAILED else "",
+        actor_ip=ip, audit_only=True,
+    )
+
+
+def _audit_request_note(**values: Any) -> None:
+    if (context := _admin_audit_context.get()) is not None:
+        context.update(values)
+
+
+@app.post(_ADMIN_AUDIT_INTENT_PATH, include_in_schema=False)
+def admin_audit_intent(body: AdminAuditIntentPayload, request: Request):
+    """Record an explicit UI-only intent, never accept content or an asserted identity."""
+    admin = require_admin(request)
+    if body.action == _LEGACY_AUDIT_VIEW or (body.succeeded and body.action in _ROUTINE_ADMIN_AUDIT_INTENTS):
+        # Older open tabs still report successful routine reads. Authorize the
+        # request, then drop the obsolete intent before target-ID validation.
+        _audit_request_note(skip_audit=True)
+        return {"ok": True, "ignored": True}
+    spec = _ADMIN_AUDIT_INTENTS.get(body.action)
+    if spec is None:
+        raise HTTPException(status_code=422, detail="不支援這個後台操作紀錄動作。")
+    label, category, target_type = spec
+    target, game = body.target_id, body.game_id
+    if game and game not in {"wuwa", "hsr", "genshin", "zzz", "nte"}:
+        raise HTTPException(status_code=422, detail="操作遊戲識別不正確。")
+    if target_type in {"support_ticket", "guide_submission"} and not _audit_safe_path_id(target):
+        raise HTTPException(status_code=422, detail="操作目標識別不正確。")
+    if target_type == "audit_log" and not re.fullmatch(r"[0-9]{1,12}", target):
+        raise HTTPException(status_code=422, detail="操作目標識別不正確。")
+    if target_type == "sync_preview" and (not game or not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", target)):
+        raise HTTPException(status_code=422, detail="操作目標識別不正確。")
+    if target_type == "governance_scan" and (not game or not re.fullmatch(r"scan-[0-9a-f]{32}", target)):
+        raise HTTPException(status_code=422, detail="操作目標識別不正確。")
+    if not target_type and (target or game):
+        raise HTTPException(status_code=422, detail="此操作不接受識別資料。")
+    if target_type:
+        with connect_db() as db:
+            if target_type == "support_ticket":
+                row = db.execute("select 1 from support_tickets where id=?", (target,)).fetchone()
+            elif target_type == "guide_submission":
+                row = db.execute("select game_id from achievement_guide_submissions where id=?", (target,)).fetchone()
+                if row:
+                    game = row["game_id"]
+            elif target_type == "audit_log":
+                row = db.execute("select 1 from admin_audit_logs where id=?", (int(target),)).fetchone()
+            elif target_type == "sync_preview":
+                row = db.execute("select 1 from game_sync_previews where id=? and game_id=? and admin_user_id=?", (target, game, admin["id"])).fetchone()
+            else:
+                row = db.execute("select 1 from achievement_scan_runs where id=? and game_id=?", (target, game)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="找不到可記錄的操作目標。")
+    status = "success" if body.succeeded else "failed"
+    if body.action.startswith("export_") and body.succeeded:
+        label += "（已交由瀏覽器處理）"
+    log_admin_action(
+        admin["id"], body.action, category=category, status=status, game_id=game,
+        target_type=target_type, target_id=target,
+        summary=label if body.succeeded else f"{label}失敗",
+        metadata={"client_reported": True},
+        actor_ip=client_ip(request), audit_only=True,
+    )
+    return {"ok": True}
+
+
+async def _audit_finish_safely(request: Request, context: dict[str, Any], code: int) -> None:
+    try:
+        await run_in_threadpool(_audit_finish_request, request, context, code)
+    except Exception as exc:
+        # A failed audit write must not turn a committed operation into a retryable HTTP error.
+        logging.getLogger(__name__).error("Admin operation audit write failed (%s)", type(exc).__name__)
+
+
+async def _security_response(request: Request, call_next):
     if request.method in {"POST","PUT","PATCH","DELETE"} and request.url.path.startswith("/api/"):
         origin=request.headers.get("origin")
         if APP_ENV=="production" and origin and origin.rstrip("/") not in TRUSTED_ORIGINS:
+            _audit_request_note(reason="來源驗證不符")
             return JSONResponse(status_code=403,content={"ok":False,"message":"來源驗證失敗。"})
     response=await call_next(request)
     response.headers["X-Content-Type-Options"]="nosniff"
@@ -3245,9 +3806,26 @@ async def security_middleware(request: Request, call_next):
         response.headers["Cache-Control"] = "public, max-age=86400"
     else:
         response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
-    if request.method in {"POST","PUT","PATCH","DELETE"} and request.url.path.startswith("/api/") and response.status_code < 400:
+    if request.method in {"POST","PUT","PATCH","DELETE"} and request.url.path.startswith("/api/") and request.url.path not in {HEARTBEAT_PATH, _ADMIN_AUDIT_INTENT_PATH} and response.status_code < 400:
         publish_live_change(private_only=request.url.path.startswith("/api/private/"))
     return response
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    if not _audit_should_track(request):
+        return await _security_response(request, call_next)
+    context: dict[str, Any] = {"written": set()}
+    token = _admin_audit_context.set(context)
+    try:
+        try:
+            response = await _security_response(request, call_next)
+        except Exception:
+            await _audit_finish_safely(request, context, 500)
+            raise
+        await _audit_finish_safely(request, context, response.status_code)
+        return response
+    finally:
+        _admin_audit_context.reset(token)
 
 @app.exception_handler(HTTPException)
 async def http_error(_: Request, exc: HTTPException):
@@ -3256,6 +3834,9 @@ async def http_error(_: Request, exc: HTTPException):
 @app.get("/api/health")
 def health():
     return {"ok":True,"service":"game-achievement-hub","mail_delivery":MAIL_DELIVERY}
+
+
+register_site_presence(app, TRUSTED_ORIGINS, client_ip)
 
 @app.get("/api/games/{game_id}/icon")
 def game_icon(game_id: str):
@@ -3357,10 +3938,13 @@ def login(body: LoginPayload, request: Request, response: Response):
     if not row or not verify_password(body.password, row["password_hash"]):
         log_admin_action(None,"login_failed",category="security",status="failed",summary="登入失敗：帳號或密碼錯誤",actor_ip=login_ip)
         raise HTTPException(status_code=401, detail="使用者名稱、電子信箱或密碼錯誤。")
+    _audit_request_note(target_type="user", target_id=_audit_safe_path_id(row["id"]))
     enforce_blocklist(row["email"], login_ip)
     if not row["is_active"]:
+        _audit_request_note(reason="帳號已停用")
         raise HTTPException(status_code=403, detail="此帳號已被管理員停用。")
     if not row["email_verified"]:
+        _audit_request_note(reason="帳號信箱尚未驗證")
         raise HTTPException(status_code=403, detail="請先到信箱完成帳號驗證。")
     with connect_db() as db:
         db.execute("update users set last_login_at=?,last_login_ip=?,updated_at=? where id=?", (now(),login_ip,now(),row["id"]))
@@ -3383,6 +3967,13 @@ def logout(request: Request, response: Response):
 @app.get("/api/auth/me")
 def me(request: Request):
     user=current_user(request)
+    if user:
+        if user.get("is_site_owner"):
+            user={**user,"private_space_enabled":True}
+        else:
+            with connect_db() as db:
+                permission=db.execute("select 1 from private_space_permissions where user_id=? and enabled=1 limit 1",(str(user["id"]),)).fetchone()
+            user={**user,"private_space_enabled":bool(permission)}
     return {"ok":True,"authenticated":bool(user),"user":user}
 
 @app.get("/api/auth/progress-summary")
@@ -3547,6 +4138,125 @@ def _safe_audit_json(value: Any, default: Any) -> Any:
         }
 
 
+def _audit_log_payload(row: Any) -> dict[str, Any]:
+    """Convert one audit row to the stable public representation used by the API."""
+    return {
+        "id":row["id"],"event_id":row["event_id"] or f"legacy-{row['id']}","action":row["action"],
+        "category":row["category"] or "administration","status":row["status"] or "success",
+        "game_id":row["game_id"] or "","details":sanitize_legacy_id_display(row["details"] or ""),"summary":sanitize_legacy_id_display(row["summary"] or ""),
+        "created_at":row["created_at"],"actor_email":row["actor_email"] or "已刪除帳號","actor_ip":row["actor_ip"] or "",
+        "target_email":row["target_email"] or "","target_type":row["target_type"] or "","target_id":sanitize_legacy_id_display(row["target_id"] or ""),
+        "before":_safe_audit_json(row["before_json"], None),
+        "after":_safe_audit_json(row["after_json"], None),
+        "metadata":_safe_audit_json(row["metadata_json"], {}),"request_id":row["request_id"] or "",
+        "backup_name":row["backup_name"] or "","error_message":sanitize_legacy_id_display(row["error_message"] or ""),
+        "archived":bool(row["archived"]),"locked":bool(row["locked"]),
+    }
+
+
+_AUDIT_REDEEM_IMPORT_ACTIONS = frozenset({"preview_redeem_import", "execute_redeem_import"})
+_AUDIT_REDEEM_CODE_ACTIONS = frozenset({"create_redeem_code", "update_redeem_code", "delete_redeem_code"})
+
+
+def _audit_redeem_game_name(game_id: str, names: dict[str, str]) -> str:
+    if game_id in names:
+        return names[game_id]
+    config = get_game_config(game_id) if REDEEM_GAME_ID_RE.fullmatch(game_id) else None
+    return str(config["name"]) if config else game_id if REDEEM_GAME_ID_RE.fullmatch(game_id) else "遊戲未記錄"
+
+
+def _audit_redeem_game_names(db: sqlite3.Connection) -> dict[str, str]:
+    return {str(row["game_id"]): str(row["name"]) for row in db.execute("select game_id,name from redeem_games")}
+
+
+def _attach_audit_redeem_summaries(db: sqlite3.Connection, rows: list[Any], logs: list[dict[str, Any]]) -> None:
+    related = [(row, log) for row, log in zip(rows, logs) if log["action"] in _AUDIT_REDEEM_IMPORT_ACTIONS | _AUDIT_REDEEM_CODE_ACTIONS]
+    if not related:
+        return
+    names = _audit_redeem_game_names(db)
+    batch_ids = list(dict.fromkeys(row["target_id"] for row, log in related if log["action"] in _AUDIT_REDEEM_IMPORT_ACTIONS and log["target_type"] == "redeem_import_batch" and row["target_id"]))
+    retained: dict[str, list[Any]] = {}
+    for start in range(0, len(batch_ids), 400):
+        chunk = batch_ids[start:start+400]
+        marks = ",".join("?" for _ in chunk)
+        for row in db.execute(f"""
+            select batch_id,game_id,count(*) item_count,
+                   case when count(*)=1 then max(substr(code,1,200)) else '' end single_code
+            from redeem_import_items where batch_id in ({marks}) group by batch_id,game_id
+        """, chunk):
+            retained.setdefault(str(row["batch_id"]), []).append(row)
+    for row, log in related:
+        if log["action"] in _AUDIT_REDEEM_CODE_ACTIONS:
+            before = _json_object(row["before_json"], {})
+            after = _json_object(row["after_json"], {})
+            code = next((data["code"][:200] for data in (after, before) if isinstance(data, dict) and isinstance(data.get("code"), str) and data["code"]), "")
+            log["redeem_audit"] = {"games": [_audit_redeem_game_name(log["game_id"], names)], "total": 1, "code": code, "has_items": False}
+            continue
+        groups = retained.get(str(row["target_id"]), []) if log["target_type"] == "redeem_import_batch" else []
+        summary = log["after"] if isinstance(log["after"], dict) else {}
+        logged_total = summary.get("total")
+        item_count = sum(item["item_count"] for item in groups)
+        total = item_count or (logged_total if type(logged_total) is int and logged_total >= 0 else 0)
+        metadata = log["metadata"] if isinstance(log["metadata"], dict) else {}
+        logged_game_ids = metadata.get("game_ids")
+        game_ids = [str(item["game_id"]) for item in groups] or (logged_game_ids if isinstance(logged_game_ids, list) else []) or [log["game_id"]]
+        labels = list(dict.fromkeys(_audit_redeem_game_name(str(gid), names) for gid in game_ids))
+        log["redeem_audit"] = {"games": labels, "total": total, "code": str(groups[0]["single_code"] or "") if item_count == 1 else "", "has_items": bool(groups)}
+
+
+def _audit_progress_groups(projected_rows: list[Any]) -> list[list[int]]:
+    """Group only adjacent successful single progress events from one actor/game.
+
+    Rows are expected oldest-first.  IDs must be consecutive, so an archived or
+    filtered-out row can never be silently swallowed into a displayed group.
+    """
+    groups: list[list[int]] = []
+    active: list[Any] = []
+
+    def timestamp_seconds(value: Any) -> float | None:
+        """Audit timestamps are normally UNIX seconds; accept ISO legacy values too."""
+        try:
+            if isinstance(value, (int, float)):
+                return float(value)
+            text = str(value).strip()
+            if not text:
+                return None
+            try:
+                return float(text)
+            except ValueError:
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                return parsed.timestamp()
+        except Exception:
+            return None
+
+    for row in projected_rows:
+        actor = row["actor_user_id"]
+        game = row["game_id"] or ""
+        action = row["action"] or ""
+        status = row["status"] or ""
+        qualifies = bool(actor and game and action == "set_achievement_progress" and status == "success")
+        if active:
+            previous = active[-1]
+            start_seconds = timestamp_seconds(active[0]["created_at"])
+            previous_seconds = timestamp_seconds(previous["created_at"])
+            current_seconds = timestamp_seconds(row["created_at"])
+            elapsed = (current_seconds - start_seconds) if current_seconds is not None and start_seconds is not None else None
+            previous_elapsed = (current_seconds - previous_seconds) if current_seconds is not None and previous_seconds is not None else None
+            contiguous = int(row["id"]) == int(previous["id"]) + 1
+            same_context = actor == previous["actor_user_id"] and game == (previous["game_id"] or "")
+            if qualifies and same_context and contiguous and elapsed is not None and previous_elapsed is not None and elapsed >= 0 and elapsed <= 600 and previous_elapsed >= 0:
+                active.append(row)
+                continue
+            if len(active) > 1:
+                groups.append([int(item["id"]) for item in reversed(active)])
+            active = []
+        if qualifies:
+            active = [row]
+    if len(active) > 1:
+        groups.append([int(item["id"]) for item in reversed(active)])
+    return groups
+
+
 @app.get("/api/admin/audit-logs")
 def admin_audit_logs(
     request: Request,
@@ -3558,10 +4268,13 @@ def admin_audit_logs(
     include_archived: bool = False,
     limit: int = 200,
     offset: int = 0,
+    live: bool = False,
+    snapshot_max_id: int | None = None,
+    group_progress: bool = False,
 ):
     require_admin(request)
     limit=max(1,min(500,int(limit))); offset=max(0,int(offset))
-    clauses=[]; params=[]
+    clauses=["l.action<>?"]; params=[_LEGACY_AUDIT_VIEW]
     if not include_archived: clauses.append("coalesce(l.archived,0)=0")
     if category: clauses.append("l.category=?"); params.append(category[:50])
     if status: clauses.append("l.status=?"); params.append(status[:30])
@@ -3572,10 +4285,56 @@ def admin_audit_logs(
     if search:
         clauses.append("(l.action like ? or l.summary like ? or l.details like ? or l.target_id like ? or l.event_id like ? or l.before_json like ? or l.after_json like ? or l.metadata_json like ?)")
         pattern=f"%{search[:300]}%"; params.extend([pattern]*8)
-    where=("where "+" and ".join(clauses)) if clauses else ""
     with connect_db() as db:
-        total=int(db.execute(f"select count(*) c from admin_audit_logs l left join users actor on actor.id=l.actor_user_id {where}",params).fetchone()["c"] or 0)
-        rows=db.execute(f"""
+        latest_id = int(db.execute("select coalesce(max(id),0) from admin_audit_logs").fetchone()[0])
+        snapshot_max_id = latest_id if snapshot_max_id is None else max(0, min(latest_id, snapshot_max_id))
+        clauses.append("l.id<=?")
+        params.append(snapshot_max_id)
+        where="where "+" and ".join(clauses)
+        if group_progress:
+            projected_rows=db.execute(f"""
+                select l.id,l.created_at,l.actor_user_id,l.game_id,l.action,l.status
+                from admin_audit_logs l
+                left join users actor on actor.id=l.actor_user_id
+                {where}
+                order by l.id asc
+            """,params).fetchall()
+            event_total=len(projected_rows)
+            merged_groups = _audit_progress_groups(projected_rows)
+            grouped_ids={identifier for group in merged_groups for identifier in group}
+            units=[]; group_by_anchor={group[-1]:group for group in merged_groups}
+            for row in projected_rows:
+                identifier=int(row["id"])
+                if identifier in grouped_ids:
+                    if identifier in group_by_anchor:
+                        units.append(group_by_anchor[identifier])
+                else:
+                    units.append([identifier])
+            units_desc=list(reversed(units))
+            visible_units=units_desc[offset:offset+limit]
+            visible_ids=[identifier for unit in visible_units for identifier in unit]
+            rows=[]
+            if visible_ids:
+                # Keep each SQLite statement below the variable limit even when
+                # a page contains several large merged groups.
+                for start in range(0, len(visible_ids), 400):
+                    chunk=visible_ids[start:start+400]
+                    placeholders=",".join("?" for _ in chunk)
+                    rows.extend(db.execute(f"""
+                select l.*,coalesce(nullif(l.actor_email_snapshot,''),actor.email,'已刪除帳號') actor_email,
+                       target.email target_email
+                from admin_audit_logs l
+                left join users actor on actor.id=l.actor_user_id
+                left join users target on target.id=l.target_user_id
+                where l.id in ({placeholders})
+                order by l.id desc
+                """,chunk).fetchall())
+                rows.sort(key=lambda row: int(row["id"]), reverse=True)
+            display_total=len(units)
+        else:
+            event_total=int(db.execute(f"select count(*) c from admin_audit_logs l left join users actor on actor.id=l.actor_user_id {where}",params).fetchone()["c"] or 0)
+            display_total=event_total
+            rows=db.execute(f"""
         select l.*,coalesce(nullif(l.actor_email_snapshot,''),actor.email,'已刪除帳號') actor_email,
                target.email target_email
         from admin_audit_logs l
@@ -3584,18 +4343,8 @@ def admin_audit_logs(
         {where}
         order by l.id desc limit ? offset ?
         """,(*params,limit,offset)).fetchall()
-    logs=[{
-        "id":r["id"],"event_id":r["event_id"] or f"legacy-{r['id']}","action":r["action"],
-        "category":r["category"] or "administration","status":r["status"] or "success",
-        "game_id":r["game_id"] or "","details":sanitize_legacy_id_display(r["details"] or ""),"summary":sanitize_legacy_id_display(r["summary"] or ""),
-        "created_at":r["created_at"],"actor_email":r["actor_email"] or "已刪除帳號","actor_ip":r["actor_ip"] or "",
-        "target_email":r["target_email"] or "","target_type":r["target_type"] or "","target_id":sanitize_legacy_id_display(r["target_id"] or ""),
-        "before":_safe_audit_json(r["before_json"], None),
-        "after":_safe_audit_json(r["after_json"], None),
-        "metadata":_safe_audit_json(r["metadata_json"], {}),"request_id":r["request_id"] or "",
-        "backup_name":r["backup_name"] or "","error_message":sanitize_legacy_id_display(r["error_message"] or ""),
-        "archived":bool(r["archived"]),"locked":bool(r["locked"]),
-    } for r in rows]
+        logs=[_audit_log_payload(r) for r in rows]
+        _attach_audit_redeem_summaries(db, rows, logs)
     legacy_orders=[item for item in logs if item["action"] in {"reorder_achievement_categories","reorder_redeem_games","reorder_redeem_servers"}
                    and isinstance(item["before"],dict) and isinstance(item["after"],dict)
                    and ("category_ids" in item["before"] or "item_ids" in item["before"])]
@@ -3628,7 +4377,32 @@ def admin_audit_logs(
                 item["before"]={field:[{"name":label(identifier),"position":index+1} for index,identifier in enumerate(before_ids)]}
                 item["after"]={field:[{"name":label(identifier),"position":index+1} for index,identifier in enumerate(after_ids)]}
                 item["metadata"]={**(item["metadata"] if isinstance(item["metadata"],dict) else {}),"legacy_name_note":"舊紀錄只保存 ID；顯示名稱依目前資料對照，可能與操作當時不同。"}
-    return {"ok":True,"total":total,"limit":limit,"offset":offset,"logs":logs}
+    capacity = (capacity_monitor().latest or {}) if live else capacity_report()
+    response={"ok":True,"total":display_total,"limit":limit,"offset":offset,"snapshot_max_id":snapshot_max_id,"logs":logs,"capacity":capacity.get("audit")}
+    if group_progress:
+        visible_group_ids=[unit for unit in visible_units if len(unit)>1]
+        response["event_total"]=event_total
+        response["groups"]=[{"ids":unit} for unit in visible_group_ids]
+    return response
+
+
+@app.get("/api/admin/audit-logs/{log_id}/redeem-items")
+def admin_audit_redeem_items(log_id: int, request: Request):
+    require_admin(request)
+    with connect_db() as db:
+        log = db.execute("select action,target_type,target_id from admin_audit_logs where id=?", (log_id,)).fetchone()
+        if not log or log["action"] not in _AUDIT_REDEEM_IMPORT_ACTIONS or log["target_type"] != "redeem_import_batch":
+            raise HTTPException(status_code=404, detail="找不到兌換碼匯入操作紀錄。")
+        names = _audit_redeem_game_names(db)
+        items = db.execute("""
+            select row_number,game_id,substr(code,1,200) code,action,substr(error_text,1,500) error
+            from redeem_import_items where batch_id=? order by row_number,id limit 500
+        """, (log["target_id"],)).fetchall()
+    return {"ok": True, "items": [
+        {"row_number": row["row_number"], "game": _audit_redeem_game_name(str(row["game_id"]), names),
+         "code": row["code"], "action": row["action"], "error": sanitize_legacy_id_display(row["error"] or "")}
+        for row in items
+    ]}
 
 
 @app.post("/api/admin/audit-logs/{log_id}/archive")
@@ -4006,7 +4780,8 @@ def _safe_backup_path(filename: str) -> Path:
 def _sqlite_integrity(path: Path) -> str:
     db: sqlite3.Connection | None = None
     try:
-        db=sqlite3.connect(path)
+        db=sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)
+        db.execute("pragma query_only=on")
         row=db.execute("pragma integrity_check").fetchone()
         return str(row[0] if row else "unknown")
     except Exception as exc:
@@ -4019,28 +4794,64 @@ def _sqlite_integrity(path: Path) -> str:
                 pass
 
 
+_backup_inspection_cache = BackupInspectionCache()
+
+
 @app.get("/api/admin/system/backups")
 def admin_list_backups(request: Request):
     require_admin(request)
     backup_dir=ROOT/"backups"
-    backup_dir.mkdir(parents=True,exist_ok=True)
     values=[]
-    for path in sorted(backup_dir.glob("app-*.db"),key=lambda item:item.stat().st_mtime,reverse=True):
-        stat=path.stat()
-        values.append({"filename":path.name,"size_bytes":stat.st_size,"modified_at":int(stat.st_mtime),"integrity":_sqlite_integrity(path)})
-    return {"ok":True,"backups":values,"database":{"filename":DB_FILE.name,"size_bytes":DB_FILE.stat().st_size if DB_FILE.exists() else 0,"integrity":_sqlite_integrity(DB_FILE)}}
+    for path in backup_dir.glob("app-*.db"):
+        try:
+            stat=path.stat()
+        except FileNotFoundError:
+            continue  # A concurrent backup rotation may remove a listed file.
+        values.append((stat.st_mtime_ns,{"filename":path.name,"size_bytes":stat.st_size,"modified_at":int(stat.st_mtime),**_backup_inspection_cache.status(path)}))
+    values=[item for _,item in sorted(values,key=lambda entry:entry[0],reverse=True)]
+    return {"ok":True,"backups":values,"database":{"filename":DB_FILE.name,"size_bytes":DB_FILE.stat().st_size if DB_FILE.exists() else 0,"integrity":"not_checked"}}
+
+
+@app.post("/api/admin/system/backups/check")
+def admin_check_backup(body: BackupRestorePayload, request: Request):
+    require_admin(request)
+    _audit_request_note(target_type="database_backup", target_id=_audit_backup_filename(body.filename))
+    if not BACKUP_OPERATION_GUARD.acquire(blocking=False):
+        _audit_request_note(reason="有其他備份作業正在執行")
+        raise HTTPException(status_code=409,detail="另一項備份檢查、建立、刪除或還原作業正在執行，請稍後再試。")
+    try:
+        path=_safe_backup_path(body.filename)
+        if not path.is_file():
+            raise HTTPException(status_code=404,detail="找不到備份檔。")
+        try:
+            result=_backup_inspection_cache.inspect(path,_sqlite_integrity)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404,detail="找不到備份檔。")
+        if result["integrity"]=="changed":
+            _audit_request_note(reason="備份在檢查期間變更")
+            raise HTTPException(status_code=409,detail="備份在檢查期間已變更，請重新整理後再次檢查。")
+        if result["integrity"] != "ok":
+            _audit_request_note(outcome="failed", reason="備份完整性檢查未通過")
+        else:
+            _audit_request_note(audit_metadata={"integrity_ok": True})
+        return {"ok":True,"filename":body.filename,**result}
+    finally:
+        BACKUP_OPERATION_GUARD.release()
 
 
 @app.post("/api/admin/system/backups/restore")
 def admin_restore_backup(body: BackupRestorePayload, request: Request):
     admin=require_admin(request)
+    _audit_request_note(target_type="database_backup", target_id=_audit_backup_filename(body.filename))
     if not BACKUP_OPERATION_GUARD.acquire(blocking=False):
+        _audit_request_note(reason="有其他備份作業正在執行")
         raise HTTPException(status_code=409,detail="另一項備份建立、刪除或還原作業正在執行，請稍後再試。")
     try:
         source=_safe_backup_path(body.filename)
         if not source.exists():
             raise HTTPException(status_code=404,detail="找不到備份檔。")
         if _sqlite_integrity(source)!="ok":
+            _audit_request_note(reason="備份完整性檢查未通過")
             raise HTTPException(status_code=400,detail="備份資料庫完整性檢查未通過。")
         safety=create_database_backup()
         try:
@@ -4051,7 +4862,9 @@ def admin_restore_backup(body: BackupRestorePayload, request: Request):
             try:
                 _copy_sqlite_database(safety,DB_FILE)
             except Exception as rollback_exc:
+                _audit_request_note(outcome="recovery_failed", reason="還原失敗，安全備份也未能回復")
                 raise HTTPException(status_code=500,detail=f"備份還原失敗，且安全備份回復也失敗：{exc}；{rollback_exc}") from rollback_exc
+            _audit_request_note(outcome="failed", reason="還原失敗，已回到還原前狀態", recovered=True)
             raise HTTPException(status_code=500,detail=f"備份還原失敗，已回到還原前狀態：{exc}") from exc
         log_admin_action(admin["id"],"restore_database_backup",category="system",target_type="database_backup",target_id=source.name,summary=f"以 {source.name} 還原資料庫；還原前安全備份為 {safety.name}",before={"safety_backup":safety.name},after={"restored_backup":source.name},backup_name=safety.name,actor_ip=client_ip(request),locked=True)
         return {"ok":True,"restored":source.name,"safety_backup":safety.name,"requires_relogin":True}
@@ -4143,11 +4956,12 @@ def _relation_health_for_game(db: sqlite3.Connection, game_id: str) -> dict[str,
 
 
 @app.get("/api/admin/system/health")
-def admin_system_health(request: Request):
+def admin_system_health(request: Request, live: bool = False):
     require_admin(request)
+    capacity=capacity_monitor().latest if live else capacity_report()
     disk=shutil.disk_usage(ROOT)
     directory_checks={}
-    for name,path in {"data":DATA_DIR,"logs":LOG_DIR,"backups":ROOT/"backups","outbox":OUTBOX_DIR,"guide_media":GUIDE_MEDIA_DIR}.items():
+    for name,path in ({} if live else {"data":DATA_DIR,"logs":LOG_DIR,"backups":ROOT/"backups","outbox":OUTBOX_DIR,"guide_media":GUIDE_MEDIA_DIR}).items():
         try:
             path.mkdir(parents=True,exist_ok=True)
             probe=path/f".write-test-{secrets.token_hex(4)}"
@@ -4156,9 +4970,9 @@ def admin_system_health(request: Request):
         except Exception as exc:
             directory_checks[name]={"path":str(path),"writable":False,"error":str(exc)}
     with connect_db() as db:
-        integrity=str(db.execute("pragma integrity_check").fetchone()[0])
-        tables={str(row["name"]) for row in db.execute("select name from sqlite_master where type='table'").fetchall()}
-        required={"users","sessions","game_catalog_items","game_progress","game_achievement_choice_groups","message_center_items","message_center_reads","message_center_deletions","email_logs","game_sync_previews","game_sync_preview_jobs","source_isolation_exclusions","source_isolation_approvals","redeem_games","redeem_servers","redeem_codes","achievement_guide_submissions","achievement_guides","guide_media","guide_submission_media"}
+        integrity=None if live else str(db.execute("pragma integrity_check").fetchone()[0])
+        tables=set() if live else {str(row["name"]) for row in db.execute("select name from sqlite_master where type='table'").fetchall()}
+        required={"users","sessions","game_catalog_items","game_progress","game_achievement_choice_groups","message_center_items","message_center_reads","message_center_deletions","email_logs","game_sync_previews","game_sync_preview_jobs","source_isolation_exclusions","source_isolation_approvals","redeem_games","redeem_servers","redeem_codes","achievement_guide_submissions","achievement_guides","guide_media","guide_submission_media","system_health_alert_state","audit_capacity_samples"}
         game_rows=[]
         for project in enabled_game_projects():
             gid=project["id"]
@@ -4166,6 +4980,7 @@ def admin_system_health(request: Request):
             progress=int(db.execute("select count(*) c from game_progress where game_id=?",(gid,)).fetchone()["c"] or 0)
             game_rows.append({"id":gid,"name":project["name"],"catalog_count":count,"progress_count":progress,"relations":_relation_health_for_game(db,gid),"icon_exists":bool(GAME_ICON_FILES.get(gid) and GAME_ICON_FILES[gid].exists())})
         pending={
+            "pending_feedback": _pending_feedback_counts(db)[0],
             "achievement_reports":int(db.execute("select count(*) c from game_achievement_reports where status in ('open','reviewing')").fetchone()["c"] or 0),
             "support_tickets":int(db.execute("select count(*) c from support_tickets where status not in ('resolved','closed')").fetchone()["c"] or 0),
             "failed_emails":int(db.execute("select count(*) c from email_logs where status='failed'").fetchone()["c"] or 0),
@@ -4175,6 +4990,10 @@ def admin_system_health(request: Request):
         }
     backup_files=list((ROOT/"backups").glob("app-*.db"))
     latest=max(backup_files,key=lambda item:item.stat().st_mtime) if backup_files else None
+    if live:
+        return {"ok":True,"capacity":capacity,"games":game_rows,"pending":pending,
+                "disk":{"total":disk.total,"used":disk.used,"free":disk.free},
+                "backups":{"count":len(backup_files),"latest":latest.name if latest else "","latest_at":int(latest.stat().st_mtime) if latest else None}}
     checks={
         "database_ok":integrity=="ok",
         "required_tables_ok":required.issubset(tables),
@@ -4182,8 +5001,9 @@ def admin_system_health(request: Request):
         "game_catalogs_ok":all(row["catalog_count"]>0 for row in game_rows),
         "relations_ok":all(row["relations"]["ok"] for row in game_rows),
         "icons_ok":all(row["icon_exists"] for row in game_rows),
+        "capacity_ok":capacity["severity"]==0,
     }
-    return {"ok":True,"healthy":all(checks.values()),"checks":checks,"database":{"path":str(DB_FILE),"size_bytes":DB_FILE.stat().st_size if DB_FILE.exists() else 0,"integrity":integrity,"missing_tables":sorted(required-tables)},"directories":directory_checks,"disk":{"total":disk.total,"used":disk.used,"free":disk.free},"games":game_rows,"mail":{"delivery":MAIL_DELIVERY,"host":SMTP_HOST,"port":SMTP_PORT,"from":SMTP_FROM,"configured":MAIL_DELIVERY=="console" or bool(SMTP_HOST and SMTP_FROM)},"backups":{"count":len(backup_files),"latest":latest.name if latest else "","latest_at":int(latest.stat().st_mtime) if latest else None},"pending":pending,"time":now()}
+    return {"ok":True,"healthy":all(checks.values()),"checks":checks,"capacity":capacity,"database":{"path":str(DB_FILE),"size_bytes":DB_FILE.stat().st_size if DB_FILE.exists() else 0,"integrity":integrity,"missing_tables":sorted(required-tables)},"directories":directory_checks,"disk":{"total":disk.total,"used":disk.used,"free":disk.free},"games":game_rows,"mail":{"delivery":MAIL_DELIVERY,"host":SMTP_HOST,"port":SMTP_PORT,"from":SMTP_FROM,"configured":MAIL_DELIVERY=="console" or bool(SMTP_HOST and SMTP_FROM)},"backups":{"count":len(backup_files),"latest":latest.name if latest else "","latest_at":int(latest.stat().st_mtime) if latest else None},"pending":pending,"time":now()}
 
 
 # ----- 成就回報 -----
@@ -4374,6 +5194,7 @@ def redeem_dataset(db: sqlite3.Connection, *, public_only: bool = False) -> dict
     game_where = "where enabled=1" if public_only else ""
     games_rows = db.execute(f"select * from redeem_games {game_where} order by display_order,name,game_id").fetchall()
     games = [redeem_game_payload(row) for row in games_rows]
+    aliases = redeem_alias_metadata(db, games)
     for game in games:
         game["manualLocalizations"]=manual_localization_overrides(db,"redeem_game",game["game_id"]).get(game["game_id"],{})
         game["localizations"]=game["manualLocalizations"]
@@ -4397,7 +5218,7 @@ def redeem_dataset(db: sqlite3.Connection, *, public_only: bool = False) -> dict
     stamp = now()
     codes = [redeem_code_payload(row, games_by_id, servers_by_id, stamp=stamp) for row in code_rows]
     codes.sort(key=redeem_code_sort_key)
-    return {"games": games, "servers": servers, "codes": codes}
+    return {"games": games, "servers": servers, "codes": codes, "game_id_aliases": aliases}
 
 
 REDEEM_CODE_DB_COLUMNS = (
@@ -4458,6 +5279,37 @@ def redeem_excel_cell_text(value: Any) -> str:
     return text
 
 
+def _redeem_excel_part_looks_like_xml(part: Any) -> bool:
+    # Sniff nonstandard part names too: OOXML relationships can choose a name
+    # other than *.xml. Leave actual image and other binary parts alone.
+    while chunk := part.read(64 * 1024):
+        prefix = chunk.lstrip(b"\x00\t\n\r ")
+        if prefix:
+            # Markup, Unicode BOMs (including UTF-32), or the EBCDIC XML signature.
+            return prefix.startswith((b"<", b"\xef\xbb\xbf", b"\xfe\xff", b"\xff\xfe", b"\x4c\x6f\xa7\x94"))
+    return False
+
+
+def _validate_redeem_excel_xml(archive: zipfile.ZipFile, entry: zipfile.ZipInfo) -> None:
+    def reject_declaration(*_args: Any) -> None:
+        raise HTTPException(status_code=422, detail="Excel 內部 XML 不允許 DTD 或實體宣告。")
+
+    with archive.open(entry) as part:
+        if not entry.filename.casefold().endswith((".xml", ".rels", ".vml")):
+            if not _redeem_excel_part_looks_like_xml(part):
+                return
+            part.seek(0)
+        parser = expat.ParserCreate()
+        parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+        parser.StartDoctypeDeclHandler = reject_declaration
+        parser.EntityDeclHandler = reject_declaration
+        parser.ExternalEntityRefHandler = reject_declaration
+        try:
+            parser.ParseFile(part)
+        except (expat.ExpatError, LookupError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="Excel 內部 XML 格式或編碼無法讀取。") from exc
+
+
 def validate_redeem_excel_archive(content: bytes) -> None:
     try:
         with zipfile.ZipFile(BytesIO(content)) as archive:
@@ -4482,7 +5334,10 @@ def validate_redeem_excel_archive(content: bytes) -> None:
                     or entry.file_size / max(1, entry.compress_size) > REDEEM_EXCEL_MAX_COMPRESSION_RATIO
                 ):
                     raise HTTPException(status_code=422, detail="Excel 檔案壓縮比例異常。")
-    except zipfile.BadZipFile as exc:
+            for entry in entries:
+                if not entry.is_dir():
+                    _validate_redeem_excel_xml(archive, entry)
+    except (zipfile.BadZipFile, NotImplementedError) as exc:
         raise HTTPException(status_code=422, detail="Excel 檔案損壞或格式無法讀取。") from exc
 
 
@@ -5012,12 +5867,13 @@ def user_redeem_notification_preferences(request: Request):
     user = require_user(request)
     with connect_db() as db:
         games = [redeem_game_payload(row) for row in db.execute("select * from redeem_games where enabled=1 order by display_order,name,game_id").fetchall()]
+        aliases = redeem_alias_metadata(db, games)
         for game in games:
             game["localizations"]=manual_localization_overrides(db,"redeem_game",game["game_id"]).get(game["game_id"],{})
         rows = db.execute("select * from redeem_notification_preferences where user_id=?", (user["id"],)).fetchall()
     selected = {str(row["game_id"]) for row in rows}
-    preferences = [{"game_id": game["game_id"], "name": game["name"], "localizations":game.get("localizations",{}), "selected": game["game_id"] in selected} for game in games]
-    return {"ok": True, "game_ids": sorted(selected), "preferences": preferences}
+    preferences = [{"game_id": game["game_id"], "identity_game_id": game["identity_game_id"], "name": game["name"], "localizations":game.get("localizations",{}), "selected": game["game_id"] in selected} for game in games]
+    return {"ok": True, "game_ids": sorted(selected), "preferences": preferences, "game_id_aliases": aliases}
 
 
 @app.put("/api/redeem-notification-preferences")
@@ -5025,6 +5881,7 @@ def update_user_redeem_notification_preferences(body: RedeemNotificationPreferen
     user = require_user(request); stamp = now()
     selected = list(dict.fromkeys(str(game_id or "").strip() for game_id in body.game_ids if str(game_id or "").strip()))
     with connect_db() as db:
+        selected = list(dict.fromkeys(resolve_redeem_alias(db, game_id) for game_id in selected))
         previous=[str(row["game_id"]) for row in db.execute("select game_id from redeem_notification_preferences where user_id=? order by game_id",(user["id"],)).fetchall()]
         valid = {str(row["game_id"]) for row in db.execute("select game_id from redeem_games where enabled=1").fetchall()}
         unknown = sorted(set(selected) - valid)
@@ -5045,6 +5902,7 @@ def admin_redeem_dataset(request: Request):
     require_admin(request)
     with connect_db() as db:
         data = redeem_dataset(db, public_only=False)
+        data["capabilities"] = {"redeem_game_id_rename": True}
         import_total = int(db.execute("select count(*) from redeem_import_batches").fetchone()[0])
         data["import_batches"] = redeem_import_batches(db, 20, 0)
         data["import_batch_pagination"] = {"page": 1, "page_size": 20, "total": import_total, "pages": max(1, (import_total + 19) // 20)}
@@ -5162,10 +6020,10 @@ def admin_parse_redeem_excel(body: RedeemExcelImportPayload, request: Request):
 
 @app.get("/api/admin/redeem/import/excel-template")
 def admin_redeem_excel_template(request: Request, game_id: str):
-    admin = require_admin(request)
+    require_admin(request)
     gid = normalize_redeem_game_id(game_id)
     with connect_db() as db:
-        game = require_redeem_game(db, gid)
+        require_redeem_game(db, gid)
         games = [
             dict(row)
             for row in db.execute(
@@ -5183,21 +6041,6 @@ def admin_redeem_excel_template(request: Request, game_id: str):
             for item in games
         }
     content = build_redeem_excel_template(gid, games, servers_by_game)
-    log_admin_action(
-        admin["id"],
-        "generate_redeem_excel_template",
-        category="redeem",
-        game_id=gid,
-        target_type="redeem_import_template",
-        target_id=gid,
-        summary=f"生成兌換碼 Excel 範例：{game['name']}",
-        after={
-            "game_count": len(games),
-            "server_count": sum(len(values) for values in servers_by_game.values()),
-            "default_game_id": gid,
-        },
-        actor_ip=client_ip(request),
-    )
     filename = f"redeem-code-template-{gid}.xlsx"
     return Response(
         content=content,
@@ -5387,6 +6230,8 @@ def admin_create_redeem_game(body: RedeemGamePayload, request: Request):
     stamp = now()
     try:
         with connect_db() as db:
+            if db.execute("select 1 from redeem_game_aliases where old_game_id=?", (game_id,)).fetchone():
+                raise HTTPException(status_code=409, detail="此 ID 已保留給既有遊戲的舊連結，不能建立另一個遊戲。")
             db.execute(
                 """insert into redeem_games(game_id,name,display_order,enabled,note,created_by,updated_by,created_at,updated_at)
                    values(?,?,?,?,?,?,?,?,?)""",
@@ -5399,20 +6244,47 @@ def admin_create_redeem_game(body: RedeemGamePayload, request: Request):
 
 
 @app.patch("/api/admin/redeem/games/{game_id}")
+@high_risk_operation
 def admin_update_redeem_game(game_id: str, body: RedeemGameUpdatePayload, request: Request):
     admin = require_admin(request)
     gid = normalize_redeem_game_id(game_id)
+    target_id = normalize_redeem_game_id(body.game_id) if body.game_id is not None else gid
     name = normalize_redeem_text(body.name, field="遊戲名稱", limit=120, required=True)
-    with connect_db() as db:
-        before = db.execute("select * from redeem_games where game_id=?", (gid,)).fetchone()
-        if not before:
-            raise HTTPException(status_code=404, detail="找不到兌換碼遊戲。")
-        db.execute(
-            "update redeem_games set name=?,display_order=?,enabled=?,note=?,updated_by=?,updated_at=? where game_id=?",
-            (name, int(body.display_order), 1 if body.enabled else 0, body.note.strip(), admin["id"], now(), gid),
-        )
-    log_admin_action(admin["id"], "update_redeem_game", category="redeem", target_type="redeem_game", target_id=gid, summary=f"更新兌換碼遊戲：{name}", before=dict(before), after=body.model_dump(), actor_ip=client_ip(request))
-    return {"ok": True}
+    renamed = target_id != gid
+    backup = None
+    counts = {}
+    try:
+        with connect_db() as db:
+            before = db.execute("select * from redeem_games where game_id=?", (gid,)).fetchone()
+            if not before:
+                raise HTTPException(status_code=404, detail="找不到兌換碼遊戲，請重新整理。")
+            if renamed:
+                if db.execute("select 1 from redeem_games where game_id=?", (target_id,)).fetchone():
+                    raise HTTPException(status_code=409, detail="兌換碼遊戲 ID 已存在。")
+                backup = create_database_backup()
+                db.execute("begin immediate")
+                before = db.execute("select * from redeem_games where game_id=?", (gid,)).fetchone()
+                if not before:
+                    raise HTTPException(status_code=404, detail="兌換碼遊戲已在其他頁面更新，請重新整理。")
+                counts = rename_redeem_game(db, gid, target_id, stamp=now(),
+                                           state_reader=redeem_import_state, code_columns=REDEEM_CODE_DB_COLUMNS)
+            db.execute(
+                "update redeem_games set name=?,display_order=?,enabled=?,note=?,updated_by=?,updated_at=? where game_id=?",
+                (name, int(body.display_order), 1 if body.enabled else 0, body.note.strip(), admin["id"], now(), target_id),
+            )
+            after = dict(db.execute("select * from redeem_games where game_id=?", (target_id,)).fetchone())
+    except RedeemGameRenameError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+    except sqlite3.Error:
+        raise HTTPException(status_code=409, detail="兌換碼遊戲更新失敗，相關資料已回復；請重新整理後再試。") from None
+    log_admin_action(admin["id"], "update_redeem_game", category="redeem", game_id=target_id,
+                     target_type="redeem_game", target_id=target_id,
+                     summary=f"變更兌換碼遊戲 ID：{gid} → {target_id}（{name}）" if renamed else f"更新兌換碼遊戲：{name}",
+                     before=dict(before), after=after,
+                     metadata={"previous_game_id": gid, "game_id": target_id, "renamed": renamed, "migrated": counts},
+                     backup_name=backup.name if backup else "", locked=renamed, actor_ip=client_ip(request))
+    return {"ok": True, "game_id": target_id, "previous_game_id": gid, "renamed": renamed,
+            "backup": backup.name if backup else ""}
 
 
 @app.post("/api/admin/redeem/games/reorder")
@@ -5670,8 +6542,12 @@ def admin_update_announcement(announcement_id: str, body: AnnouncementPayload, r
         if not (current:=db.execute("select * from announcements where id=?",(announcement_id,)).fetchone()): raise HTTPException(status_code=404,detail="找不到公告。")
         before={key:(bool(current[key]) if key in {"is_active","pinned"} else current[key]) for key in ("title","body","level","is_active","pinned","starts_at","ends_at")}
         after={"title":body.title.strip(),"body":body.body.strip(),"level":level,"is_active":bool(body.is_active),"pinned":bool(body.pinned),"starts_at":body.starts_at,"ends_at":body.ends_at}
-        db.execute("update announcements set title=?,body=?,level=?,is_active=?,pinned=?,starts_at=?,ends_at=?,updated_at=? where id=?",
-                   (body.title.strip(),body.body.strip(),level,1 if body.is_active else 0,1 if body.pinned else 0,body.starts_at,body.ends_at,max(now(),int(current["updated_at"] or 0)+1),announcement_id))
+        # A read of an older announcement may already carry the current second.
+        # Advance beyond both the previous revision and every saved receipt.
+        db.execute("""update announcements set title=?,body=?,level=?,is_active=?,pinned=?,starts_at=?,ends_at=?,
+                   updated_at=max(?,updated_at+1,coalesce((select max(read_at) from message_center_reads where item_id=?),0)+1)
+                   where id=?""",
+                   (body.title.strip(),body.body.strip(),level,1 if body.is_active else 0,1 if body.pinned else 0,body.starts_at,body.ends_at,now(),announcement_id,announcement_id))
     log_admin_action(admin["id"],"update_announcement",category="content",target_type="announcement",target_id=announcement_id,summary=f"更新公告：{after['title']}",before=before,after=after,actor_ip=client_ip(request))
     return {"ok":True}
 
@@ -5695,8 +6571,8 @@ def admin_notifications(request: Request):
         from message_center_items n
         left join users u on u.id=n.target_user_id
         left join users creator on creator.id=n.created_by
-        where n.item_type='notification'
-        order by n.created_at desc limit 200""").fetchall()
+        where n.item_type='notification' and (n.kind<>'system_health' or ?=1)
+        order by n.created_at desc limit 200""",(int(site_owner),)).fetchall()
         recipients=db.execute("""select email,username,role,is_active
         from users
         order by case when role='admin' then 0 else 1 end,coalesce(nullif(username,''),email_key)""").fetchall() if site_owner else []
@@ -5720,6 +6596,8 @@ def admin_delete_notification(notification_id: str, request: Request):
     admin=require_admin(request)
     with connect_db() as db:
         current=db.execute("select title,body,kind,link,target_user_id from message_center_items where id=? and item_type='notification'",(notification_id,)).fetchone()
+        if current and current["kind"]=="system_health" and not is_site_owner_email(str(admin.get("email") or "")):
+            raise HTTPException(status_code=403,detail="系統預警僅限站長管理。")
         deleted=db.execute("delete from message_center_items where id=? and item_type='notification'",(notification_id,)).rowcount
     if not deleted: raise HTTPException(status_code=404,detail="找不到通知。")
     log_admin_action(admin["id"],"delete_notification",category="content",target_type="notification",target_id=notification_id,summary=f"刪除通知：{current['title']}",before={"title":current["title"],"body":current["body"],"kind":current["kind"],"link":current["link"],"target_scope":"指定使用者" if current["target_user_id"] else "全體使用者"},actor_ip=client_ip(request))
@@ -5729,6 +6607,8 @@ def admin_delete_notification(notification_id: str, request: Request):
 @app.post("/api/admin/notifications")
 def admin_create_notification(body: NotificationPayload, request: Request):
     admin=require_admin(request)
+    if body.kind.strip().casefold()=="system_health":
+        raise HTTPException(status_code=422,detail="系統預警類型由後端自動建立，不可手動發送。")
     scope=(body.target_scope or "all").strip().casefold()
     if scope not in {"all","admins","user"}:
         raise HTTPException(status_code=400,detail="通知對象類型無效。")
@@ -6506,6 +7386,8 @@ def _validate_official_achievement_id(game_id: str, achievement_id: Any) -> str:
 
 def _effective_achievement_row(db: sqlite3.Connection, game_id: str, achievement_id: str) -> dict[str, Any] | None:
     aid = str(achievement_id or "").strip()
+    if game_id=="wuwa" and aid in wuwa_completion.IDS and aid in wuwa_completion.aliases(db):
+        return None
     if not aid:
         return None
     deleted = db.execute(
@@ -6564,6 +7446,8 @@ def _effective_achievement_row(db: sqlite3.Connection, game_id: str, achievement
 
 def _resolve_effective_achievement_id(db: sqlite3.Connection, game_id: str, achievement_id: Any) -> str:
     aid = str(achievement_id or "").strip()
+    if game_id=="wuwa":
+        aid=wuwa_completion.aliases(db).get(aid,aid)
     if not aid:
         raise HTTPException(status_code=422, detail="成就 ID 不可為空。")
     if _effective_achievement_row(db, game_id, aid):
@@ -6809,13 +7693,16 @@ def delete_guide_draft(db: sqlite3.Connection, user_id: str, game_id: str, achie
         )
 
 
-def _guide_achievement_payload(row: dict[str, Any], game_id: str) -> dict[str, Any]:
+def _guide_achievement_payload(row: dict[str, Any], game_id: str, source_raw_json: str = "") -> dict[str, Any]:
+    from backend.services.catalog_localization import public_localizations
+
     return {
         "game_id": game_id,
         "game_name": game_display_name(game_id),
         "id": str(row.get("achievement_id") or row.get("id") or ""),
         "name": str(row.get("name") or ""),
         "condition": str(row.get("condition") or ""),
+        "localizations": public_localizations(source_raw_json, row),
         "version": str(row.get("version") or "未標示"),
         "category": str(row.get("category") or "未辨識分類"),
         "reward": int(row.get("reward") or 0),
@@ -6889,6 +7776,10 @@ def achievement_guide(game_id: str, achievement_id: str, request: Request):
         achievement = _effective_achievement_row(db, game_id, aid)
         if not achievement:
             raise HTTPException(status_code=404, detail="找不到此成就。")
+        source_row = db.execute(
+            "select raw_json from game_catalog_source_records where game_id=? and achievement_id=?",
+            (game_id, aid),
+        ).fetchone()
         published_row = db.execute(
             """select s.*,author.username author_username,reviewer.username reviewer_username,1 is_published
             from achievement_guides g join achievement_guide_submissions s on s.id=g.submission_id
@@ -6948,7 +7839,7 @@ def achievement_guide(game_id: str, achievement_id: str, request: Request):
             ]
     return {
         "ok": True,
-        "achievement": _guide_achievement_payload(achievement, game_id),
+        "achievement": _guide_achievement_payload(achievement, game_id, source_row["raw_json"] if source_row else ""),
         "published": _guide_submission_payload(published_row) if published_row else None,
         "authenticated": bool(user),
         "user": user,
@@ -7361,10 +8252,16 @@ def extra_game_catalog(game_id: str):
         })
     with connect_db() as db:
         categories=_achievement_category_rows(db,game_id)
+        completion_state=wuwa_completion.public_state(db) if game_id=="wuwa" else None
+        if completion_state:
+            items=[item for item in items if item["id"] not in completion_state["aliases"]]
+            for item in items:
+                if item["id"] in wuwa_completion.IDS:
+                    item["completionConditionFingerprint"]=wuwa_completion.digest(item["condition"])
         items=_sort_achievement_display_rows(db,game_id,items,categories)
         _overlay_achievement_localizations(db,game_id,items)
         effective_count=_effective_achievement_count_for_ids(db,game_id,[str(item["id"]) for item in items])
-    return {"ok":True,"items":items,"categories":categories,"count":effective_count,"raw_count":len(items),"game_id":game_id}
+    return {"ok":True,"items":items,"categories":categories,"count":effective_count,"raw_count":len(items),"game_id":game_id,**({"completionInheritance":completion_state} if completion_state else {})}
 
 
 @app.get("/api/games/{game_id}/relation-groups")
@@ -7601,12 +8498,16 @@ def _catalog_sync_diff(current_rows: list[dict[str,Any]],candidate_rows: list[di
             achievement_id=str(row.get("achievement_id") or "")
             if achievement_id:
                 source_conflicts.setdefault(achievement_id,[]).append(reason)
-    return build_sync_diff(
+    diff=build_sync_diff(
         current_rows,candidate_rows,
         progress_counts=progress,relation_counts=relations,override_ids=overrides,
         source_conflicts=source_conflicts,suspected_removed_ids=suspected_removed_ids,
         game_id=game_id,
     )
+    if game_id=="wuwa":
+        with connect_db() as db:
+            wuwa_completion.annotate(db,diff,candidate_rows)
+    return diff
 
 
 def _write_game_catalog_candidate(game_id: str,rows: list[dict[str,Any]],metadata: dict[str,Any]) -> None:
@@ -7669,17 +8570,28 @@ def _merge_applied_source_metadata(rows: list[dict[str,Any]],candidate_rows: lis
             raw=_json_object(value.get("raw_json"),{})
             raw["_tracker_rewards"]=core["rewards"]
             value["raw_json"]=json.dumps(raw,ensure_ascii=False,separators=(",",":"))
-        if "localizations" in core and metadata.get("localization"):
-            raw=_json_object(value.get("raw_json"),{})
+        if "localizations" in core and (game_id in {"genshin","hsr","zzz","wuwa","nte"} or metadata.get("localization")):
+            raw=dict(_json_object(value.get("raw_json"),{}))
             previous=_json_object((current_by_id.get(achievement_id) or {}).get("raw_json"),{})
             for key in ("_tracker_localizations","_tracker_localization_commit","_tracker_localization_base"):
                 raw.pop(key,None)
             chosen=core["localizations"]
-            for origin in (_json_object(source.get("raw_json"),{}),previous):
+            origins=(_json_object(source.get("raw_json"),{}),previous)
+            for origin in origins:
                 if origin.get("_tracker_localizations")==chosen:
                     for key in ("_tracker_localizations","_tracker_localization_commit","_tracker_localization_base"):
                         if key in origin: raw[key]=origin[key]
                     break
+            if chosen and (achievement_id in metadata.get("_explicit_locale_selection_ids", ()) or "_tracker_localizations" not in raw):
+                # A partial selection can mix current and candidate text. Keep each
+                # chosen language rather than requiring one entire source snapshot.
+                commit=next((str(origin.get("_tracker_localization_commit") or "") for origin in origins
+                             if len(str(origin.get("_tracker_localization_commit") or ""))==40
+                             and all(char in "0123456789abcdef" for char in str(origin.get("_tracker_localization_commit") or ""))),"")
+                if commit:
+                    raw["_tracker_localizations"]=chosen
+                    raw["_tracker_localization_commit"]=commit
+                    raw["_tracker_localization_base"]={key:core.get(key) or "" for key in ("name","condition","category")}
             value["raw_json"]=json.dumps(raw,ensure_ascii=False,separators=(",",":"))
         result.append(_candidate_row_for_json(value))
     return result
@@ -7818,6 +8730,8 @@ def sync_rollback_context(game_id: str) -> dict[str, Any]:
     with connect_db() as db:
         for table, order_by in SYNC_ROLLBACK_TABLES:
             payload["tables"][table] = [dict(row) for row in db.execute(f"select * from {table} where game_id=? order by {order_by}", (game_id,)).fetchall()]
+        if game_id=="wuwa":
+            payload["wuwa_completion"]=wuwa_completion.snapshot(db)
     catalog_path = game_catalog_file(game_id)
     cache_path = source_cache_path(DATA_DIR, game_id)
     payload["catalog_sha256"] = hashlib.sha256(catalog_path.read_bytes()).hexdigest() if catalog_path.exists() else ""
@@ -7845,6 +8759,8 @@ def restore_sync_database_scope(backup: Path, game_id: str) -> dict[str, int]:
                     placeholders = ",".join("?" for _ in columns)
                     db.executemany(f"insert into {table}({','.join(columns)}) values({placeholders})", [tuple(row[column] for column in columns) for row in rows])
                 restored[table] = len(rows)
+            if game_id=="wuwa" and source.execute("select 1 from sqlite_master where name='wuwa_duplicate_state'").fetchone():
+                wuwa_completion.restore(db,wuwa_completion.snapshot(source))
     finally:
         source.close()
     return restored
@@ -7915,6 +8831,9 @@ def _source_isolation_snapshot(row: dict[str,Any]) -> dict[str,Any]:
                 value=json.loads(value)
             except (TypeError,json.JSONDecodeError):
                 pass
+        if key=="raw_json" and isinstance(value,dict):
+            # A new localization source revision does not imply new achievement text.
+            value.pop("_tracker_localization_commit",None)
         elif key in {"reward","source_order","progress_value","level"}:
             try:
                 value=int(value or 0)
@@ -7947,6 +8866,43 @@ def _source_isolation_approvable(row: dict[str,Any]) -> bool:
     return reasons==_SOURCE_ISOLATION_APPROVABLE_REASONS
 
 
+def _source_isolation_matching_records(records: list[dict[str,Any]], fingerprint: str, snapshot: dict[str,Any]) -> list[dict[str,Any]]:
+    matches=[]
+    if not records:
+        return matches
+    content=json.dumps(snapshot,ensure_ascii=False,sort_keys=True,separators=(",",":"),default=str)
+    for item in records:
+        if item.get("source_fingerprint")==fingerprint:
+            matches.append(item)
+            continue
+        try:
+            saved=json.loads(item.get("snapshot_json") or "{}")
+        except (TypeError,json.JSONDecodeError):
+            continue
+        raw=saved.get("raw_json") if isinstance(saved,dict) else None
+        if isinstance(raw,dict) and "_tracker_localization_commit" in raw:
+            raw.pop("_tracker_localization_commit")
+            # Compare the complete saved content; never infer a match from a subset.
+            if json.dumps(saved,ensure_ascii=False,sort_keys=True,separators=(",",":"),default=str)==content:
+                matches.append(item)
+    return matches
+
+
+def _source_isolation_active_records(db: sqlite3.Connection, table: str, game_id: str, source_id: str, item_id: str) -> list[dict[str,Any]]:
+    return [dict(row) for row in db.execute(
+        f"select id,game_id,source_id,source_item_id,source_fingerprint,snapshot_json,reason,created_at from {table} where game_id=? and source_id=? and source_item_id=? and revoked_at is null order by created_at desc",
+        (game_id,source_id,item_id),
+    )]
+
+
+def _revoke_source_isolation_records(db: sqlite3.Connection, table: str, records: list[dict[str,Any]], admin_id: str, reason: str) -> None:
+    stamp=now()
+    db.executemany(
+        f"update {table} set revoked_by=?,revoked_at=?,revoke_reason=? where id=? and revoked_at is null",
+        [(admin_id,stamp,reason,item["id"]) for item in records],
+    )
+
+
 def _matching_source_isolation_record(
     db: sqlite3.Connection,
     table: str,
@@ -7956,9 +8912,9 @@ def _matching_source_isolation_record(
     *,
     upgrade_legacy: bool=False,
 ) -> dict[str,Any] | None:
-    exact=next((item for item in records if str(item.get("source_fingerprint") or "")==fingerprint),None)
-    if exact or not upgrade_legacy:
-        return exact
+    matches=_source_isolation_matching_records(records,fingerprint,snapshot)
+    if matches or not upgrade_legacy:
+        return matches[0] if matches else None
     for item in records:
         try:
             legacy_snapshot=json.loads(str(item.get("snapshot_json") or "{}"))
@@ -8011,9 +8967,13 @@ def _apply_source_isolation_approvals(game_id: str, candidate_rows: list[dict[st
         item_id=str(review_row.get("achievement_id") or review_row.get("official_id") or review_row.get("id") or "")
         if not item_id or not _source_isolation_approvable(review_row):
             continue
-        fingerprint,_snapshot=_source_isolation_fingerprint(review_row)
-        matching=next((item for item in by_item.get(item_id,[]) if str(item.get("source_fingerprint") or "")==fingerprint),None)
+        fingerprint,snapshot=_source_isolation_fingerprint(review_row)
+        matching=_source_isolation_matching_records(by_item.get(item_id,[]),fingerprint,snapshot)
         if not matching:
+            continue
+        with connect_db() as db:
+            excluded=_source_isolation_active_records(db,"source_isolation_exclusions",game_id,source_id,item_id)
+        if _source_isolation_matching_records(excluded,fingerprint,snapshot):
             continue
         approved_ids.append(item_id)
         if item_id not in existing_ids:
@@ -8159,6 +9119,7 @@ def _sync_preview_response(record: sqlite3.Row) -> dict[str, Any]:
         "changes":response_changes,
         "changes_total":len(diff.get("changes") or []),
         "default_selections":build_default_sync_selections(diff.get("changes") or []),
+        "localization_selection_schema":1,
         "changes_offset":0,
         "changes_limit":len(response_changes),
         "changes_truncated":len(diff.get("changes") or [])>len(response_changes),
@@ -8175,6 +9136,10 @@ def _sync_preview_pipeline_version(record: sqlite3.Row | dict[str,Any]) -> str:
 
 
 def _reject_stale_sync_preview(db: sqlite3.Connection, record: sqlite3.Row | dict[str,Any]) -> None:
+    if str(record["game_id"])=="wuwa":
+        metadata=_json_object(record["metadata_json"],{})
+        if metadata.get("completion_inheritance_schema")!=1 or metadata.get("completion_inheritance_hash")!=wuwa_completion.state_hash(db):
+            raise HTTPException(status_code=409,detail="行於未明完成度規則已更新，請重新抓取差異預覽；正式資料未變更。")
     if str(record["game_id"]) in {"genshin","hsr","zzz","wuwa","nte"} and _json_object(record["metadata_json"],{}).get("localization_diff_schema")!=2:
         raise HTTPException(status_code=409,detail="此預覽尚未合併翻譯差異，請按「抓取並預覽差異」重新建立；正式資料未變更。")
     preview_version=_sync_preview_pipeline_version(record)
@@ -8235,6 +9200,19 @@ def admin_active_sync_preview(game_id: str, request: Request):
     if not record:
         raise HTTPException(status_code=404,detail="尚無可恢復的同步預覽。")
     return _sync_preview_response(_owned_sync_preview(game_id,str(record["id"]),str(admin["id"])))
+
+
+GITLAB_PREVIEW_REQUESTS = PreviewRequests()
+
+
+@app.get("/api/games/{game_id}/admin/official-achievements/preview/request-status")
+def gitlab_preview_request_status(game_id: str, request: Request):
+    game_id = require_extra_game(game_id)
+    admin = require_admin(request)
+    if game_id not in {"genshin", "hsr"}:
+        raise HTTPException(status_code=404, detail="此遊戲不使用這項預覽狀態。")
+    return {"ok": True, "game_id": game_id,
+            "request": GITLAB_PREVIEW_REQUESTS.status(game_id, str(admin["id"]))}
 
 
 @app.get("/api/games/{game_id}/admin/official-achievements/preview/{preview_id}")
@@ -8314,14 +9292,12 @@ def admin_exclude_isolated_source_item(game_id: str, preview_id: str, source_ite
     metadata,source_id,row,fingerprint,snapshot=_owned_isolated_source_item(game_id,preview_id,str(admin["id"]),source_item_id)
     created=False
     with connect_db() as db:
-        db.execute(
-            "update source_isolation_approvals set revoked_by=?,revoked_at=?,revoke_reason=? where game_id=? and source_id=? and source_item_id=? and source_fingerprint=? and revoked_at is null",
-            (admin["id"],now(),"改為永久排除目前內容",game_id,source_id,source_item_id,fingerprint),
-        )
-        existing=db.execute(
-            "select id from source_isolation_exclusions where game_id=? and source_id=? and source_item_id=? and source_fingerprint=? and revoked_at is null",
-            (game_id,source_id,source_item_id,fingerprint),
-        ).fetchone()
+        db.execute("begin immediate")
+        approvals=_source_isolation_active_records(db,"source_isolation_approvals",game_id,source_id,source_item_id)
+        _revoke_source_isolation_records(db,"source_isolation_approvals",
+            _source_isolation_matching_records(approvals,fingerprint,snapshot),admin["id"],"改為永久排除目前內容")
+        exclusions=_source_isolation_active_records(db,"source_isolation_exclusions",game_id,source_id,source_item_id)
+        existing=_matching_source_isolation_record(db,"source_isolation_exclusions",exclusions,fingerprint,snapshot,upgrade_legacy=True)
         if existing:
             exclusion_id=str(existing["id"])
         else:
@@ -8345,18 +9321,15 @@ def admin_restore_isolated_source_item(game_id: str, preview_id: str, source_ite
     game_id=require_extra_game(game_id);admin=require_admin(request)
     reason=body.reason.strip()
     if len(reason)<3: raise HTTPException(status_code=422,detail="請輸入至少 3 個字的取消原因。")
-    metadata,source_id,row,fingerprint,_snapshot=_owned_isolated_source_item(game_id,preview_id,str(admin["id"]),source_item_id)
+    metadata,source_id,row,fingerprint,snapshot=_owned_isolated_source_item(game_id,preview_id,str(admin["id"]),source_item_id)
     with connect_db() as db:
-        exclusion=db.execute(
-            "select id,reason,created_at from source_isolation_exclusions where game_id=? and source_id=? and source_item_id=? and source_fingerprint=? and revoked_at is null order by created_at desc limit 1",
-            (game_id,source_id,source_item_id,fingerprint),
-        ).fetchone()
-        if not exclusion:
+        db.execute("begin immediate")
+        exclusions=_source_isolation_active_records(db,"source_isolation_exclusions",game_id,source_id,source_item_id)
+        matches=_source_isolation_matching_records(exclusions,fingerprint,snapshot)
+        if not matches:
             raise HTTPException(status_code=404,detail="此來源項目的目前內容沒有有效排除紀錄。")
-        db.execute(
-            "update source_isolation_exclusions set revoked_by=?,revoked_at=?,revoke_reason=? where id=? and revoked_at is null",
-            (admin["id"],now(),reason,exclusion["id"]),
-        )
+        exclusion=matches[0]
+        _revoke_source_isolation_records(db,"source_isolation_exclusions",matches,admin["id"],reason)
     log_admin_action(admin["id"],"restore_isolated_source_item",category="sync",game_id=game_id,target_type="source_isolated_row",target_id=source_item_id,summary="取消未配對來源項目的永久排除",before={"excluded":True},after={"excluded":False},metadata={"preview_id":preview_id,"source_id":source_id,"source_fingerprint":fingerprint,"reason":reason,"previous_reason":str(exclusion["reason"] or "")},actor_ip=client_ip(request),locked=True)
     enriched=_annotate_source_isolation_exclusions(game_id,metadata)
     isolated=((enriched.get("cross_validation") or {}).get("catalog_preservation") or {}).get("review_rows") or []
@@ -8374,14 +9347,12 @@ def admin_include_isolated_source_item(game_id: str, preview_id: str, source_ite
         raise HTTPException(status_code=409,detail="此來源項目仍有名稱、條件、版本、分類或獎勵等欄位問題，不能直接確認納入。")
     created=False
     with connect_db() as db:
-        db.execute(
-            "update source_isolation_exclusions set revoked_by=?,revoked_at=?,revoke_reason=? where game_id=? and source_id=? and source_item_id=? and source_fingerprint=? and revoked_at is null",
-            (admin["id"],now(),"改為確認納入目前內容",game_id,source_id,source_item_id,fingerprint),
-        )
-        existing=db.execute(
-            "select id from source_isolation_approvals where game_id=? and source_id=? and source_item_id=? and source_fingerprint=? and revoked_at is null",
-            (game_id,source_id,source_item_id,fingerprint),
-        ).fetchone()
+        db.execute("begin immediate")
+        exclusions=_source_isolation_active_records(db,"source_isolation_exclusions",game_id,source_id,source_item_id)
+        _revoke_source_isolation_records(db,"source_isolation_exclusions",
+            _source_isolation_matching_records(exclusions,fingerprint,snapshot),admin["id"],"改為確認納入目前內容")
+        approvals=_source_isolation_active_records(db,"source_isolation_approvals",game_id,source_id,source_item_id)
+        existing=_matching_source_isolation_record(db,"source_isolation_approvals",approvals,fingerprint,snapshot)
         if existing:
             approval_id=str(existing["id"])
         else:
@@ -8402,18 +9373,15 @@ def admin_restore_included_source_item(game_id: str, preview_id: str, source_ite
     game_id=require_extra_game(game_id);admin=require_admin(request)
     reason=body.reason.strip()
     if len(reason)<3: raise HTTPException(status_code=422,detail="請輸入至少 3 個字的取消原因。")
-    _metadata,source_id,_row,fingerprint,_snapshot=_owned_isolated_source_item(game_id,preview_id,str(admin["id"]),source_item_id)
+    _metadata,source_id,_row,fingerprint,snapshot=_owned_isolated_source_item(game_id,preview_id,str(admin["id"]),source_item_id)
     with connect_db() as db:
-        approval=db.execute(
-            "select id,reason,created_at from source_isolation_approvals where game_id=? and source_id=? and source_item_id=? and source_fingerprint=? and revoked_at is null order by created_at desc limit 1",
-            (game_id,source_id,source_item_id,fingerprint),
-        ).fetchone()
-        if not approval:
+        db.execute("begin immediate")
+        approvals=_source_isolation_active_records(db,"source_isolation_approvals",game_id,source_id,source_item_id)
+        matches=_source_isolation_matching_records(approvals,fingerprint,snapshot)
+        if not matches:
             raise HTTPException(status_code=404,detail="此來源項目的目前內容沒有有效納入紀錄。")
-        db.execute(
-            "update source_isolation_approvals set revoked_by=?,revoked_at=?,revoke_reason=? where id=? and revoked_at is null",
-            (admin["id"],now(),reason,approval["id"]),
-        )
+        approval=matches[0]
+        _revoke_source_isolation_records(db,"source_isolation_approvals",matches,admin["id"],reason)
     log_admin_action(admin["id"],"restore_included_source_item",category="sync",game_id=game_id,target_type="source_isolated_row",target_id=source_item_id,summary="取消歷史來源項目的確認納入",before={"approved":True},after={"approved":False},metadata={"preview_id":preview_id,"source_id":source_id,"source_fingerprint":fingerprint,"reason":reason,"previous_reason":str(approval["reason"] or "")},actor_ip=client_ip(request),locked=True)
     refreshed=_refresh_sync_preview_isolation_approvals(game_id,preview_id,str(admin["id"]))
     return {"ok":True,"preview":refreshed}
@@ -8464,12 +9432,23 @@ def _build_game_sync_preview(game_id: str, admin_id: str, actor_ip: str, *, job_
     try:
         rows,metadata,source_payload=_prepare_game_sync_candidate(game_id)
     except Exception as exc:
+        if game_id in {"genshin", "hsr"} and isinstance(exc, RepositorySourceError) and exc.code == "upstream_http_429":
+            retry_after = max(1, int(exc.diagnostics.get("retry_after_seconds") or 60))
+            log_admin_action(admin_id, "preview_official_achievements", category="sync", status="failed",
+                game_id=game_id, target_type="sync_preview", summary="官方來源限流，停止建立預覽並保留既有預覽",
+                metadata={"error_code": exc.code, "retry_after_seconds": retry_after,
+                          "previous_preview_preserved": True}, error_message=str(exc), actor_ip=actor_ip)
+            raise HTTPException(status_code=429,
+                detail="GitLab 限制請求（HTTP 429）；本次已停止抓取，請稍後重試。本次未覆蓋既有預覽，亦不代表同步完成。",
+                headers={"Retry-After": str(retry_after)}) from None
         rows,metadata,source_payload=_safe_degraded_sync_candidate(game_id, exc)
     if job_id:
         _update_sync_preview_job(job_id, phase="comparing", message="來源解析完成，正在與正式目錄逐筆比對。")
     metadata={**metadata,"pipeline_version":SOURCE_PIPELINE_VERSION,"adapter_id":source_adapter_id(game_id)}
     with connect_db() as db:
         current=_current_official_catalog_rows(db,game_id)
+        if game_id=="wuwa":
+            metadata.update(completion_inheritance_schema=1,completion_inheritance_hash=wuwa_completion.state_hash(db))
     metadata={**metadata,"current_fingerprint":_catalog_rows_fingerprint(current)}
     if game_id in {"genshin","hsr","zzz","wuwa","nte"}: metadata["localization_diff_schema"]=2
     if game_id in {"genshin","hsr","zzz","wuwa","nte"}:
@@ -8497,6 +9476,7 @@ def _build_game_sync_preview(game_id: str, admin_id: str, actor_ip: str, *, job_
             "expires_at":expires,"metadata":response_metadata,"summary":diff["summary"],"current_count":diff["current_count"],
             "candidate_count":diff["candidate_count"],"changes":response_changes,"changes_total":len(diff["changes"]),
             "default_selections":build_default_sync_selections(diff["changes"]),
+            "localization_selection_schema":1,
             "changes_offset":0,"changes_limit":len(response_changes),"changes_truncated":len(diff["changes"])>len(response_changes)}
 
 
@@ -8517,7 +9497,20 @@ def preview_game_official_achievements(game_id: str, request: Request):
     admin=require_admin(request)
     admin_id=str(admin["id"])
     actor_ip=client_ip(request)
-    if game_id in {"genshin","hsr","zzz","wuwa","nte"}:
+    if game_id in {"genshin", "hsr"}:
+        try:
+            request_id = GITLAB_PREVIEW_REQUESTS.begin(game_id, admin_id)
+        except PreviewBusy as error:
+            _audit_request_note(reason="已有同步預覽正在處理")
+            raise HTTPException(status_code=409, detail=str(error)) from None
+        try:
+            result = _build_game_sync_preview(game_id, admin_id, actor_ip)
+        except BaseException:
+            GITLAB_PREVIEW_REQUESTS.finish(game_id, admin_id, request_id, failed=True)
+            raise
+        GITLAB_PREVIEW_REQUESTS.finish(game_id, admin_id, request_id, preview_id=str(result["preview_id"]))
+        return result
+    if game_id in {"genshin","hsr","wuwa","nte"}:
         return _build_game_sync_preview(game_id,admin_id,actor_ip)
     with SYNC_PREVIEW_JOB_GUARD:
         try:
@@ -8529,6 +9522,7 @@ def preview_game_official_achievements(game_id: str, request: Request):
                 if active:
                     if str(active["admin_user_id"]) != admin_id:
                         raise HTTPException(status_code=409, detail="此遊戲已有另一位管理員正在建立同步預覽，請稍後再試。")
+                    _audit_request_note(outcome="pending", reason="沿用進行中的原預覽工作")
                     return {"ok":True,"job_id":str(active["id"]),"status":str(active["status"])}
                 job_id=secrets.token_urlsafe(24)
                 created=now()
@@ -8546,7 +9540,9 @@ def preview_game_official_achievements(game_id: str, request: Request):
             SYNC_PREVIEW_EXECUTOR.submit(_execute_sync_preview_job,job_id,game_id,admin_id,actor_ip)
         except Exception as exc:
             _update_sync_preview_job(job_id,status="failed",phase="failed",message="無法啟動預覽工作，請稍後再試。",error=str(exc))
+            _audit_request_note(reason="同步預覽背景工作無法啟動")
             raise HTTPException(status_code=503,detail="無法啟動預覽工作，請稍後再試。") from exc
+    _audit_request_note(outcome="pending")
     return {"ok":True,"job_id":job_id,"status":"queued"}
 
 
@@ -8585,6 +9581,11 @@ def _verify_sync_apply_result(game_id: str, rows: list[dict[str,Any]], applied_c
         if db_row is None or json_row is None:
             failures.append({"achievement_id":achievement_id,"field":"__row__","reason":"applied_row_missing"})
             continue
+        if "expected_localizations" in change:
+            from backend.services.catalog_localization import public_localizations
+            expected_localizations=change["expected_localizations"]
+            if expected_localizations!=public_localizations(db_row.get("raw_json"),db_row) or expected_localizations!=json_row.get("localizations",{}):
+                failures.append({"achievement_id":achievement_id,"field":"localizations","reason":"selected_languages_readback_mismatch"})
         for field in fields:
             if field=="rewards" and game_id=="zzz":
                 expected_value=public_catalog_rewards(expected_row.get("raw_json"))
@@ -8654,6 +9655,8 @@ def apply_game_official_achievements(game_id: str, body: AdminSyncApplyPayload, 
             "select * from game_sync_previews where id=? and game_id=? and admin_user_id=?",
             (body.preview_id,game_id,admin["id"]),
         ).fetchone()
+        if record:
+            _audit_request_note(target_type="sync_preview", target_id=str(record["id"]))
         if record and int(record["expires_at"] or 0)>now():
             _reject_stale_sync_preview(db,record)
     if not record:
@@ -8699,9 +9702,22 @@ def apply_game_official_achievements(game_id: str, body: AdminSyncApplyPayload, 
         rows,applied_summary=apply_sync_decisions(current_rows,candidate_rows,list(all_changes.values()),selected_ids,normalized_decisions,game_id=game_id)
     except ValueError as exc:
         raise HTTPException(status_code=400,detail=str(exc)) from exc
-    rows=_merge_applied_source_metadata(rows,candidate_rows,current_rows,metadata,game_id)
+    if game_id=="zzz" and not any(applied_summary.get(key) for key in (
+        "added","modified","removed","translation_updates","recorded_no_action","pending_review","legal_difference",
+    )):
+        raise HTTPException(status_code=400,detail="沒有可套用的變更或可記錄的決策，未更新任何資料。")
+    explicit_locale_ids={
+        change["achievement_id"] for change in applied_summary.get("applied_changes",[])
+        if "localization_languages" in normalized_decisions.get(change["change_id"],{})
+    }
+    rows=_merge_applied_source_metadata(rows,candidate_rows,current_rows,
+        {**metadata,"_explicit_locale_selection_ids":explicit_locale_ids},game_id)
     with connect_db() as db:
         rows=_apply_managed_category_aliases(db,game_id,rows)
+        try:
+            inherit=wuwa_completion.validate_apply(db,candidate_rows,rows,{key:value for key,value in normalized_decisions.items() if key in selected_ids and str(all_changes[key].get("achievement_id")) in wuwa_completion.IDS}) if game_id=="wuwa" else ""
+        except ValueError as exc:
+            raise HTTPException(status_code=409,detail=str(exc)) from exc
     applied_summary["unchanged"]=int((diff.get("summary") or {}).get("unchanged") or 0)
     backup=create_database_backup()
     pre_context=sync_rollback_context(game_id)
@@ -8718,9 +9734,13 @@ def apply_game_official_achievements(game_id: str, body: AdminSyncApplyPayload, 
         _write_game_catalog_candidate(game_id,rows,metadata)
         with connect_db() as db:
             db.execute("begin immediate")
+            if game_id=="wuwa":
+                _reject_stale_sync_preview(db,record)
             existing_wuwa_conflicts=_wuwa_progress_conflict_members(db) if game_id=="wuwa" else None
             _replace_official_catalog_rows(db,game_id,rows)
             applied_summary["admin_overrides_written"]=_write_sync_admin_overrides(db,game_id,rows,list(applied_summary.get("applied_changes") or []),admin["id"])
+            if game_id=="wuwa":
+                applied_summary["completion_inheritance"]=wuwa_completion.apply(db,rows,now(),admin["id"],inherit)
             db.execute("delete from game_sync_previews where id=?",(body.preview_id,))
             if game_id=="wuwa":
                 _verify_wuwa_shared_model(db,existing_progress_conflicts=existing_wuwa_conflicts)
@@ -8746,10 +9766,14 @@ def apply_game_official_achievements(game_id: str, body: AdminSyncApplyPayload, 
             raise HTTPException(status_code=500,detail=f"同步套用失敗，且自動回復未完整成功：{exc}；回復錯誤：{'；'.join(rollback_errors)}") from exc
         _remove_temporary_tree(snapshot_dir)
         if game_id=="wuwa" and isinstance(exc,RuntimeError):
+            duplicate_groups = re.fullmatch(r"鳴潮共用進度仍有 ([0-9]{1,9}) 組互斥成就重複。", str(exc))
+            reason = f"鳴潮共用進度仍有 {duplicate_groups[1]} 組互斥成就重複" if duplicate_groups else "鳴潮同步安全驗證未通過"
+            _audit_request_note(outcome="blocked", reason=reason, recovered=True)
             raise HTTPException(
                 status_code=409,
                 detail=f"鳴潮同步安全驗證已阻擋套用：{exc}。資料已完整回復，請重新抓取最新版差異預覽。",
             ) from exc
+        _audit_request_note(outcome="failed", reason="同步套用失敗，資料已完整回復", recovered=True)
         raise HTTPException(status_code=409,detail=f"同步套用失敗，資料已完整回復：{exc}") from exc
     bump_game_live_scope(game_id,"catalog")
     summary=applied_summary
@@ -10743,6 +11767,11 @@ def extra_game_batch_progress(game_id: str, body: ProgressBatch, request: Reques
 def extra_game_replace_progress(game_id: str, body: ProgressReplace, request: Request):
     game_id=require_extra_game(game_id); user=require_user(request); requested=validate_ids(body.achievement_ids); t=now()
     with connect_db() as db:
+        if game_id=="wuwa":
+            try:
+                requested=wuwa_completion.import_ids(db,requested,body.condition_fingerprints)
+            except ValueError as exc:
+                raise HTTPException(status_code=409,detail=str(exc)) from exc
         before_ids=[str(row["achievement_id"]) for row in db.execute("select achievement_id from game_progress where game_id=? and user_id=?",(game_id,user["id"])).fetchall()]
         ids=list(dict.fromkeys(_resolve_effective_achievement_id(db,game_id,aid) for aid in requested))
         ids=_normalize_choice_progress_ids(db,game_id,ids)
@@ -11661,7 +12690,12 @@ def _create_governance_scan(game_id: str, admin_id: str, options: dict[str, Any]
              json.dumps(options, ensure_ascii=False), json.dumps(initial_summary, ensure_ascii=False), started, None, started + 7 * 86400),
         )
     if background:
-        GOVERNANCE_EXECUTOR.submit(_execute_governance_scan, scan_id, game_id, admin_id, options, started)
+        try:
+            GOVERNANCE_EXECUTOR.submit(_execute_governance_scan, scan_id, game_id, admin_id, options, started)
+        except Exception:
+            _audit_request_note(reason="治理掃描背景工作無法啟動", target_type="governance_scan", target_id=scan_id)
+            raise
+        _audit_request_note(outcome="pending", target_type="governance_scan", target_id=scan_id)
     else:
         _execute_governance_scan(scan_id, game_id, admin_id, options, started)
     with connect_db() as db:
@@ -12729,6 +13763,8 @@ def _restore_governance_database_scope(backup: Path, game_id: str) -> dict[str,i
                     placeholders=",".join("?" for _ in columns)
                     db.executemany(f"insert into progress({','.join(columns)}) values({placeholders})",[tuple(row[col] for col in columns) for row in rows])
                 restored["progress"]=len(rows)
+                if source.execute("select 1 from sqlite_master where name='wuwa_duplicate_state'").fetchone():
+                    wuwa_completion.restore(db,wuwa_completion.snapshot(source))
     finally:
         source.close()
     return restored
@@ -12853,6 +13889,8 @@ def message_center_delete_notification(item_id: str, request: Request):
 def message_center_visible_clauses(user_id: str, stamp: int, item_type: str = "all", *, exclude_deleted: bool = False) -> tuple[list[str], list[Any]]:
     clauses = ["m.is_active=1", "(m.target_user_id is null or m.target_user_id=?)", "(m.starts_at is null or m.starts_at<=?)", "(m.ends_at is null or m.ends_at>?)"]
     params: list[Any] = [user_id, stamp, stamp]
+    clauses.append("(m.kind<>'system_health' or exists(select 1 from users owner where owner.id=? and owner.email_key=? and owner.role='admin' and owner.is_active=1))")
+    params.extend([user_id,SITE_OWNER_EMAIL])
     if exclude_deleted:
         clauses.append("d.item_id is null")
     if item_type in {"announcement", "notification"}:
@@ -12893,8 +13931,16 @@ def message_center_read_all(request: Request, item_type: str = "all"):
     return {"ok": True, "count": len(rows)}
 
 
+def _pending_feedback_counts(db: sqlite3.Connection) -> tuple[int, int]:
+    tickets = int(db.execute("select count(*) from support_tickets where status in ('open','pending','reviewing')").fetchone()[0])
+    unlinked = int(db.execute("""select count(*) from game_achievement_reports r
+        where r.status in ('open','reviewing') and not exists
+        (select 1 from achievement_report_threads t where t.report_id=r.id)""").fetchone()[0])
+    return tickets + unlinked, tickets
+
+
 @app.get("/api/admin/dashboard/overview")
-def admin_dashboard_overview(request: Request):
+def admin_dashboard_overview(request: Request, live: bool = False):
     require_admin(request); stamp = now()
     with connect_db() as db:
         game_cards = []
@@ -12917,10 +13963,7 @@ def admin_dashboard_overview(request: Request):
             freshness = "never" if not last_activity else "stale" if stamp-last_activity>14*86400 else "warning" if stamp-last_activity>7*86400 else "current"
             game_cards.append({"id": game_id, "name": project.get("name") or game_id, "achievement_count": total, "hidden_count": hidden, "category_count": categories, "relation_count": relations, "progress_count": progress, "pending_issue_count": pending, "pending_issue_severity": severity, "pending_sync_preview_count": preview, "active_preview_summary": _json_object(preview_row["diff_json"], {}).get("summary", {}) if preview_row else {}, "last_scan": {**dict(scan), "summary": _json_object(scan["summary_json"], {})} if scan else None, "latest_sync": {**dict(latest_sync), "summary": _json_object(latest_sync["summary_json"], {})} if latest_sync else None, "latest_source_test": dict(latest_source_test) if latest_source_test else None, "source_freshness": freshness, "source_last_activity_at": last_activity or None, "source_policy": get_source_policy(game_id)})
         pending_reports = int(db.execute("select count(*) from game_achievement_reports where status in ('open','reviewing')").fetchone()[0])
-        pending_tickets = int(db.execute("select count(*) from support_tickets where status in ('open','pending','reviewing')").fetchone()[0])
-        pending_feedback = pending_tickets + int(db.execute("""select count(*) from game_achievement_reports r
-            where r.status in ('open','reviewing') and not exists
-            (select 1 from achievement_report_threads t where t.report_id=r.id)""").fetchone()[0])
+        pending_feedback, pending_tickets = _pending_feedback_counts(db)
         pending_guides = int(db.execute("select count(*) from achievement_guide_submissions where status='pending'").fetchone()[0])
         unread_announcements = int(db.execute("select count(*) from message_center_items where item_type='announcement' and is_active=1 and (starts_at is null or starts_at<=?) and (ends_at is null or ends_at>?)", (stamp, stamp)).fetchone()[0])
         redeem_row = db.execute("""select count(*) total,
@@ -12935,7 +13978,7 @@ def admin_dashboard_overview(request: Request):
         redeem_summary = {key: int(redeem_row[key] or 0) for key in redeem_row.keys()}
         redeem_summary["pending_import_batches"] = int(db.execute("select count(*) from redeem_import_batches where status='preview_ready'").fetchone()[0])
         recent_logs = []
-        for row in db.execute("select event_id,actor_email_snapshot,action,category,status,game_id,target_type,target_id,summary,created_at from admin_audit_logs order by created_at desc limit 8").fetchall():
+        for row in db.execute("select event_id,actor_email_snapshot,action,category,status,game_id,target_type,target_id,summary,created_at from admin_audit_logs where action<>? order by created_at desc limit 8", (_LEGACY_AUDIT_VIEW,)).fetchall():
             item = dict(row)
             item["summary"] = sanitize_legacy_id_display(str(item.get("summary") or ""))
             item["target_id"] = sanitize_legacy_id_display(str(item.get("target_id") or ""))
@@ -12952,20 +13995,26 @@ def admin_dashboard_overview(request: Request):
         latest_validation = db.execute("select * from achievement_scan_runs order by started_at desc limit 1").fetchone()
     health_status = "ok"
     health_messages: list[str] = []
-    try:
-        with connect_db() as db:
-            integrity = str(db.execute("pragma quick_check").fetchone()[0])
-            if integrity != "ok": health_status = "error"; health_messages.append(f"資料庫：{integrity}")
-    except Exception as exc:
-        health_status = "error"; health_messages.append(str(exc))
+    if not live:
+        try:
+            with connect_db() as db:
+                integrity = str(db.execute("pragma quick_check").fetchone()[0])
+                if integrity != "ok": health_status = "error"; health_messages.append(f"資料庫：{integrity}")
+        except Exception as exc:
+            health_status = "error"; health_messages.append(str(exc))
     if any(card["pending_issue_count"] for card in game_cards) and health_status == "ok":
         health_status = "warning"; health_messages.append("存在待處理的成就資料問題")
+    capacity=(capacity_monitor().latest or {}) if live else capacity_report()
+    if capacity.get("alerts"):
+        if capacity["status"]=="error" or health_status=="ok": health_status=capacity["status"]
+        health_messages.extend(f"{row['name']}：{row['severity_label']}" for row in capacity["alerts"])
     return {"ok": True, "health_summary": {"status": health_status, "message": "；".join(health_messages) or "核心檢查正常", "checked_at": stamp}, "games": game_cards, "redeem": redeem_summary, "work": {"pending_feedback": pending_feedback, "pending_reports": pending_reports, "pending_tickets": pending_tickets, "pending_guides": pending_guides, "active_announcements": unread_announcements, "pending_issues": sum(card["pending_issue_count"] for card in game_cards), "pending_sync_previews": sum(card["pending_sync_preview_count"] for card in game_cards), "pending_redeem_imports": redeem_summary["pending_import_batches"]}, "recent_logs": recent_logs, "latest_scan": dict(latest_validation) if latest_validation else None}
 
 
 @app.get("/api/admin/system-health/detail")
 def admin_system_health_detail(request: Request):
     require_admin(request); stamp = now(); checks: list[dict[str, Any]] = []
+    capacity=capacity_report()
     def add(name: str, status: str, message: str, details: Any = None):
         checks.append({"name": name, "status": status, "message": message, "details": details})
     journal=""; checkpoint: dict[str,Any]={}
@@ -13002,9 +14051,11 @@ def admin_system_health_detail(request: Request):
     add("資料庫備份", "ok" if backup_files else "warning", f"共 {len(backup_files)} 份", {"latest": str(backup_files[0]) if backup_files else ""})
     log_size = sum(path.stat().st_size for path in LOG_DIR.rglob("*") if path.is_file()) if LOG_DIR.exists() else 0
     add("日誌空間", "ok", f"{log_size} bytes", {"size_bytes": log_size})
-    disk = shutil.disk_usage(ROOT); add("磁碟空間", "ok" if disk.free > 512 * 1024 * 1024 else "warning", f"可用 {disk.free} bytes", {"total": disk.total, "used": disk.used, "free": disk.free})
+    for row in capacity["checks"]:
+        if row["key"].startswith("disk:") or row["key"] in {"backup.failure","monitor.persistence"} and row["severity"]:
+            add(row["name"],"error" if row["severity"]>=2 else "warning" if row["severity"] else "ok",row["message"],row["details"])
     overall = "error" if any(row["status"] == "error" for row in checks) else "warning" if any(row["status"] == "warning" for row in checks) else "ok"
-    return {"ok": True, "status": overall, "checked_at": stamp, "checks": checks}
+    return {"ok": True, "status": overall, "checked_at": stamp, "checks": checks, "capacity":capacity}
 
 
 
@@ -13196,12 +14247,14 @@ def _redeem_hub_response():
         raise HTTPException(status_code=404, detail="找不到遊戲成就紀錄器首頁。")
     page = HUB_INDEX.read_text(encoding="utf-8-sig")
     replacements = {
+        '<meta id="seoRobots" name="robots" content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1">': '<meta id="seoRobots" name="robots" content="noindex,follow">',
+        '<meta id="seoGooglebot" name="googlebot" content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1">': '<meta id="seoGooglebot" name="googlebot" content="noindex,follow">',
         '<meta id="seoDescription" name="description" content="免費使用的遊戲成就紀錄器（成就記錄器），支援鳴潮、崩壞：星穹鐵道（崩鐵）、原神、絕區零與異環的成就查詢、完成進度紀錄、成就統計與攻略，並提供遊戲兌換碼查詢。">': '<meta id="seoDescription" name="description" content="查詢鳴潮、崩壞：星穹鐵道、原神、絕區零與異環的遊戲兌換碼、獎勵、適用伺服器、有效狀態及兌換資訊。">',
-        '<meta id="seoOgTitle" property="og:title" content="遊戲成就紀錄器｜鳴潮、崩鐵、原神、絕區零、異環">': '<meta id="seoOgTitle" property="og:title" content="遊戲兌換碼｜遊戲成就紀錄器">',
+        '<meta id="seoOgTitle" property="og:title" content="遊戲成就紀錄器｜鳴潮、崩鐵、原神、絕區零、異環">': '<meta id="seoOgTitle" property="og:title" content="遊戲兌換碼｜milora">',
         '<meta id="seoOgDescription" property="og:description" content="免費使用的遊戲成就紀錄器（成就記錄器），支援鳴潮、崩壞：星穹鐵道（崩鐵）、原神、絕區零與異環的成就查詢、完成進度紀錄、成就統計與攻略，並提供遊戲兌換碼查詢。">': '<meta id="seoOgDescription" property="og:description" content="查詢鳴潮、崩壞：星穹鐵道、原神、絕區零與異環的遊戲兌換碼、獎勵、適用伺服器、有效狀態及兌換資訊。">',
-        '<meta id="seoOgUrl" property="og:url" content="https://miloratool.tdvr.tw/">': '<meta id="seoOgUrl" property="og:url" content="https://miloratool.tdvr.tw/redeem/">',
-        '<link id="seoCanonical" rel="canonical" href="https://miloratool.tdvr.tw/">': '<link id="seoCanonical" rel="canonical" href="https://miloratool.tdvr.tw/redeem/">',
-        '<title>遊戲成就紀錄器｜鳴潮、崩鐵、原神、絕區零、異環</title>': '<title>遊戲兌換碼｜遊戲成就紀錄器</title>',
+        '<meta id="seoOgUrl" property="og:url" content="http://127.0.0.1:8000/">': '<meta id="seoOgUrl" property="og:url" content="http://127.0.0.1:8000/redeem/">',
+        '<link id="seoCanonical" rel="canonical" href="http://127.0.0.1:8000/">': '<link id="seoCanonical" rel="canonical" href="http://127.0.0.1:8000/redeem/">',
+        '<title>遊戲成就紀錄器｜鳴潮、崩鐵、原神、絕區零、異環</title>': '<title>遊戲兌換碼｜milora</title>',
         '<section class="indexableHomeIntro" id="indexableHomeIntro" aria-labelledby="indexableHomeTitle">': '<section class="indexableHomeIntro" id="indexableHomeIntro" aria-labelledby="indexableHomeTitle" hidden>',
     }
     for original, replacement in replacements.items():
@@ -13223,11 +14276,12 @@ def _redeem_hub_response():
         raise HTTPException(status_code=500, detail="兌換碼頁缺少應用程式資料。")
     application.update({
         "name": "遊戲兌換碼",
-        "url": "https://miloratool.tdvr.tw/redeem/",
+        "url": "http://127.0.0.1:8000/redeem/",
         "description": "查詢鳴潮、崩壞：星穹鐵道、原神、絕區零與異環的遊戲兌換碼、獎勵、適用伺服器、有效狀態及兌換資訊。",
     })
     page = page[:structured_data.start(2)] + json.dumps(graph, ensure_ascii=False, separators=(",", ":")) + page[structured_data.end(2):]
     return HTMLResponse(page, headers={
+        "X-Robots-Tag": "noindex, follow",
         "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
         "Pragma": "no-cache",
         "Expires": "0",

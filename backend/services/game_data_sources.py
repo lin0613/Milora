@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from backend.services.source_pipeline import PIPELINE_VERSION, adapter_id as source_adapter_id
+from backend.services.gitlab_sync_cache import (cache_scope, current_cache,
+    ordered_history, request_bytes as _gitlab_request_bytes)
 
 SOURCE_ARCHITECTURE_VERSION = "source-architecture-primary-repository-history-v19"
 DEFAULT_TIMEOUT = 30
@@ -314,8 +316,20 @@ def _write_source_http_cache(cache_dir: Path | None, url: str, payload: bytes, m
                 pass
 
 
-def _request_bytes(url: str, *, timeout: int = DEFAULT_TIMEOUT, max_bytes: int = MAX_FILE_BYTES, attempts: int = 2, cache_dir: Path | None = None, stale_on_timeout: bool = False) -> tuple[bytes, dict[str, Any]]:
+def _request_bytes(url: str, *, timeout: int = DEFAULT_TIMEOUT, max_bytes: int = MAX_FILE_BYTES, attempts: int = 2, cache_dir: Path | None = None, stale_on_timeout: bool = False, conditional_cache: tuple[bytes, dict[str, Any]] | None = None) -> tuple[bytes, dict[str, Any]]:
     cached = _read_source_http_cache(cache_dir, url, max_bytes)
+    provisional = False
+    if cached is None and cache_dir is not None and conditional_cache is not None:
+        # A body fetched from a branch is not yet verified for a commit URL.
+        # It may supply a validator, but cannot be published/reused until the
+        # requested commit URL actually replies 304. Never allow stale fallback.
+        body, info = conditional_cache
+        etag = str(info.get("etag") or "")
+        if (isinstance(body, bytes) and len(body) <= max_bytes and info.get("requested_url") == url
+                and info.get("url") == url and info.get("size_bytes") == len(body)
+                and info.get("sha256") == hashlib.sha256(body).hexdigest()
+                and etag and len(etag) <= 512 and "\r" not in etag and "\n" not in etag):
+            cached, provisional = (body, info), True
     last_error: RepositorySourceError | None = None
     for attempt in range(1, max(1, attempts) + 1):
         request = urllib.request.Request(
@@ -393,16 +407,24 @@ def _request_bytes(url: str, *, timeout: int = DEFAULT_TIMEOUT, max_bytes: int =
         except urllib.error.HTTPError as exc:
             if exc.code == 304 and cached is not None:
                 exc.close()
-                return cached[0], {
+                validated = {
                     **cached[1], "http_status": 304, "cache_revalidated": True,
                     "elapsed_ms": int((time.monotonic() - started) * 1000),
                     "attempt": attempt, "revalidated_at": int(time.time()),
                 }
+                if provisional:
+                    validated["conditional_reuse"] = True
+                    _write_source_http_cache(cache_dir, url, cached[0], validated)
+                return cached[0], validated
+            gitlab_cached = cache_dir is not None and url.startswith("https://gitlab.com/")
+            retry_details = {"retry_after": str((exc.headers or {}).get("Retry-After") or "")} if gitlab_cached else {}
             last_error = RepositorySourceError(
                 f"來源回應 HTTP {exc.code}。",
                 code=f"upstream_http_{int(exc.code)}",
-                diagnostics={"url": url, "http_status": int(exc.code), "attempt": attempt},
+                diagnostics={"url": url, "http_status": int(exc.code), "attempt": attempt, **retry_details},
             )
+            if gitlab_cached:
+                exc.close()
             if int(exc.code) not in {408, 429, 500, 502, 503, 504}:
                 raise last_error from exc
         except urllib.error.URLError as exc:
@@ -428,7 +450,7 @@ def _request_bytes(url: str, *, timeout: int = DEFAULT_TIMEOUT, max_bytes: int =
         if attempt < max(1, attempts):
             time.sleep(min(1.5, 0.35 * attempt))
     assert last_error is not None
-    if cached is not None and stale_on_timeout and last_error.code in {"upstream_timeout", "upstream_connection_failed", "upstream_http_408", "upstream_http_429", "upstream_http_500", "upstream_http_502", "upstream_http_503", "upstream_http_504"}:
+    if cached is not None and not provisional and stale_on_timeout and last_error.code in {"upstream_timeout", "upstream_connection_failed", "upstream_http_408", "upstream_http_429", "upstream_http_500", "upstream_http_502", "upstream_http_503", "upstream_http_504"}:
         return cached[0], {
             **cached[1], "cache_stale": True, "cache_error_code": last_error.code,
             "elapsed_ms": int((time.monotonic() - started) * 1000),
@@ -669,7 +691,7 @@ def _hsr_release_commits(
         f"{urllib.parse.quote(project_path, safe='')}/repository/commits?{query}"
     )
     try:
-        raw, manifest = _request_bytes(
+        raw, manifest = _gitlab_request_bytes(
             api_url,
             timeout=min(timeout, 20),
             max_bytes=4 * 1024 * 1024,
@@ -725,7 +747,7 @@ def _hsr_achievement_ids_for_commit(
         raise RepositorySourceError("GitLab repository URL is not supported", code="unsupported_repository_url")
     encoded_commit = urllib.parse.quote(str(commit_id or "").strip(), safe="")
     url = f"{base}/-/raw/{encoded_commit}/ExcelOutput/AchievementData.json"
-    raw, manifest = _request_bytes(
+    raw, manifest = _gitlab_request_bytes(
         url,
         timeout=min(timeout, 25),
         max_bytes=16 * 1024 * 1024,
@@ -781,13 +803,12 @@ def _resolve_hsr_first_seen_versions(
     manifests: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     baseline_ready = False
-    for release in releases:
+    fetch = lambda release: _hsr_achievement_ids_for_commit(repository_url, release["commit_id"], timeout=timeout)
+    for release, fetched, failure in ordered_history(releases, fetch):
         try:
-            release_ids, manifest = _hsr_achievement_ids_for_commit(
-                repository_url,
-                release["commit_id"],
-                timeout=timeout,
-            )
+            if failure is not None:
+                raise failure
+            release_ids, manifest = fetched
         except RepositorySourceError as exc:
             failures.append({
                 "version": release["version"],
@@ -855,7 +876,7 @@ def _genshin_release_commits(
         f"{urllib.parse.quote(project_path, safe='')}/repository/commits?{query}"
     )
     try:
-        raw, manifest = _request_bytes(
+        raw, manifest = _gitlab_request_bytes(
             api_url,
             timeout=min(timeout, 20),
             max_bytes=4 * 1024 * 1024,
@@ -911,7 +932,7 @@ def _genshin_achievement_ids_for_commit(
         raise RepositorySourceError("GitLab repository URL is not supported", code="unsupported_repository_url")
     encoded_commit = urllib.parse.quote(str(commit_id or "").strip(), safe="")
     url = f"{base}/-/raw/{encoded_commit}/ExcelBinOutput/AchievementExcelConfigData.json"
-    raw, manifest = _request_bytes(
+    raw, manifest = _gitlab_request_bytes(
         url,
         timeout=min(timeout, 25),
         max_bytes=16 * 1024 * 1024,
@@ -972,13 +993,12 @@ def _resolve_genshin_first_seen_versions(
     manifests: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     baseline_ready = False
-    for release in releases:
+    fetch = lambda release: _genshin_achievement_ids_for_commit(repository_url, release["commit_id"], timeout=timeout)
+    for release, fetched, failure in ordered_history(releases, fetch):
         try:
-            release_ids, manifest = _genshin_achievement_ids_for_commit(
-                repository_url,
-                release["commit_id"],
-                timeout=timeout,
-            )
+            if failure is not None:
+                raise failure
+            release_ids, manifest = fetched
         except RepositorySourceError as exc:
             failures.append({
                 "version": release["version"],
@@ -1362,18 +1382,23 @@ def _nte_release_commits(repository_url: str, *, timeout: int = DEFAULT_TIMEOUT)
         manifest = {"commit_id": commit_id, **readme_manifest}
         version_line = re.search(r"Version\s*:\s*([^\r\n]+)", readme, flags=re.I)
         version_context = version_line.group(1).strip() if version_line else ""
-        if not re.search(r"\bGlobal\b", version_context, flags=re.I):
+        regions = {label.upper() for label in re.findall(r"\b(?:Global|CN)\b", version_context, flags=re.I)}
+        if len(regions) != 1:
             return None, manifest, None
-        if re.search(r"\b(?:CN|CBT)\b", version_context, flags=re.I):
+        if re.search(r"\b(?:CBT\d*|beta|test|preview|preload|dev)\b", version_context + " " + message, flags=re.I):
             return None, manifest, None
-        version_match = re.search(r"\d+\.\d+(?:\.\d+)?", message)
-        if not version_match:
-            version_match = re.search(r"\d+\.\d+(?:\.\d+)?", version_context)
-        if not version_match:
+        region = "CN" if "CN" in regions else "Global"
+        versions = set(re.findall(r"\d+\.\d+(?:\.\d+)?", version_context))
+        if len(versions) != 1:
             return None, manifest, {"commit_id": commit_id, "stage": "version", "message": message, "readme": version_context}
+        version = next(iter(versions))
+        message_version = re.match(r"^v?(\d+\.\d+(?:\.\d+)?)(?![.\d])", message, flags=re.I)
+        message_regions = {label.upper() for label in re.findall(r"\b(?:Global|CN)\b", message, flags=re.I)}
+        if (message_version and message_version.group(1) != version) or (message_regions and message_regions != regions):
+            return None, manifest, {"commit_id": commit_id, "stage": "release_scope_mismatch", "message": message, "readme": version_context}
         return {
-            "version": version_match.group(0),
-            "first_seen_version": f"{version_match.group(0)} Global",
+            "version": version,
+            "region": region,
             "commit_id": commit_id,
             "title": message,
             "created_at": created_at,
@@ -1390,14 +1415,14 @@ def _nte_release_commits(repository_url: str, *, timeout: int = DEFAULT_TIMEOUT)
                 readme_manifests.append(manifest)
             if failure:
                 failures.append(failure)
-    releases.sort(key=lambda row: (str(row.get("created_at") or ""), _version_sort_key(row.get("version"))))
+    releases.sort(key=lambda row: (_version_sort_key(row["version"]), row["created_at"]))
     return releases, {
         "status": "ok" if releases and not failures else ("partial" if releases else "unavailable"),
         "repository_url": repository_url,
         "commits_url": commits_url,
         "release_count": len(releases),
         "versions": [row["version"] for row in releases],
-        "rule": "global_readme_scope_and_commit_version",
+        "rule": "cn_or_global_release_readme_and_exact_commit",
         "commit_manifest": commit_manifest,
         "readme_manifests": readme_manifests,
         "failures": failures,
@@ -1427,6 +1452,8 @@ def _nte_achievement_ids_for_commit(
             diagnostics={"url": url, "commit_id": commit_id},
         )
     ids = {str(value).strip() for value in rows if str(value).strip()}
+    if len(ids) < definition_for("nte").minimum_count or len(ids) != len(rows):
+        raise RepositorySourceError("NTE_Assets 歷史成就表筆數不足或 ID 不完整。", code="source_structure_changed")
     return ids, {"commit_id": commit_id, "row_count": len(rows), "id_count": len(ids), **manifest}
 
 
@@ -1435,7 +1462,7 @@ def _resolve_nte_first_seen_versions(
     *,
     repository_url: str,
     timeout: int = DEFAULT_TIMEOUT,
-) -> tuple[dict[str, str], dict[str, Any]]:
+) -> tuple[dict[str, dict[str, dict[str, str]]], dict[str, Any]]:
     requested = {str(value or "").strip() for value in achievement_ids if str(value or "").strip()}
     if not requested:
         return {}, {"status": "skipped", "requested_count": 0}
@@ -1448,8 +1475,9 @@ def _resolve_nte_first_seen_versions(
             "unresolved_count": len(requested),
             "release_resolution": release_diagnostics,
         }
-    unresolved = set(requested)
-    resolved: dict[str, str] = {}
+    remaining = {region: set(requested) for region in ("CN", "Global")}
+    previous_complete: dict[str, dict[str, Any]] = {}
+    resolved: dict[str, dict[str, dict[str, str]]] = {}
     manifests: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     def inspect_release(release: dict[str, Any]) -> tuple[set[str] | None, dict[str, Any] | RepositorySourceError]:
@@ -1462,6 +1490,7 @@ def _resolve_nte_first_seen_versions(
         for release, (release_ids, result) in zip(releases, executor.map(inspect_release, releases)):
             if release_ids is None:
                 exc = result
+                previous_complete.pop(release["region"], None)
                 failures.append({
                     "version": release["version"],
                     "commit_id": release["commit_id"],
@@ -1470,18 +1499,36 @@ def _resolve_nte_first_seen_versions(
                     "diagnostics": dict(exc.diagnostics or {}),
                 })
                 continue
-            matched = sorted(unresolved.intersection(release_ids))
+            region = release["region"]
+            previous = previous_complete.get(region)
+            version = _version_sort_key(release["version"])
+            lower = _version_sort_key(previous["version"]) if previous else ()
+            late_phase = bool(previous and re.search(
+                r"\b(?:phase|part)\s*(?:2|ii)\b|下半", str(previous.get("title") or "") + " " + str(previous.get("readme_version") or ""), re.I,
+            ))
+            bounded = bool(previous and version > lower and (
+                version[:2] == lower[:2]
+                or (late_phase and version[0] == lower[0] and version[1] == lower[1] + 1)
+            ))
+            matched = sorted(remaining[region].intersection(release_ids))
             for achievement_id in matched:
-                resolved[achievement_id] = release["first_seen_version"]
-            unresolved.difference_update(matched)
+                evidence = {
+                    "region": region, "version": release["version"], "commit_id": release["commit_id"],
+                }
+                if bounded:
+                    evidence.update({"previous_absent_version": previous["version"], "previous_absent_commit": previous["commit_id"]})
+                resolved.setdefault(achievement_id, {})[region] = evidence
+            remaining[region].difference_update(matched)
+            previous_complete[region] = release
             manifests.append({
                 **result,
                 "version": release["version"],
-                "first_seen_version": release["first_seen_version"],
+                "region": region,
                 "resolved_new_count": len(matched),
             })
-            if not unresolved:
+            if not any(remaining.values()):
                 break
+    unresolved = requested - resolved.keys()
     status = "ok" if not unresolved and not failures else ("partial" if resolved else "unavailable")
     return resolved, {
         "status": status,
@@ -1492,7 +1539,7 @@ def _resolve_nte_first_seen_versions(
         "release_resolution": release_diagnostics,
         "manifests": manifests,
         "failures": failures,
-        "rule": "first_global_release_snapshot_where_achievement_row_id_exists",
+        "rule": "regional_first_observation_with_comparable_prior_absence",
     }
 
 
@@ -1568,7 +1615,7 @@ def _fetch_genshin_coherent_bundle(definition: RepositoryDefinition, *, timeout:
         for relative_path in achievement_spec.paths:
             url = base + relative_path
             try:
-                raw, manifest = _request_bytes(url, timeout=timeout)
+                raw, manifest = _gitlab_request_bytes(url, timeout=timeout)
                 payload = _decode_json(raw, url=url)
                 active_count, total_count = _active_achievement_probe_count(definition.game_id, payload)
                 probes.append({
@@ -1583,6 +1630,8 @@ def _fetch_genshin_coherent_bundle(definition: RepositoryDefinition, *, timeout:
                 })
                 break
             except RepositorySourceError as exc:
+                if exc.code == "upstream_http_429" and current_cache() is not None:
+                    raise
                 last_error = exc
         if last_error and not any(row.get("base") == base for row in probes):
             probe_failures.append({
@@ -1623,13 +1672,15 @@ def _fetch_genshin_coherent_bundle(definition: RepositoryDefinition, *, timeout:
             for relative_path in spec.paths:
                 url = str(selected["base"]) + relative_path
                 try:
-                    raw, manifest = _request_bytes(url, timeout=timeout)
+                    raw, manifest = _gitlab_request_bytes(url, timeout=timeout)
                     files[spec.key] = _decode_json(raw, url=url)
                     manifests.append({"key": spec.key, "path": relative_path, **manifest})
                     _enforce_bundle_budget(manifests)
                     found = True
                     break
                 except RepositorySourceError as exc:
+                    if exc.code == "upstream_http_429" and current_cache() is not None:
+                        raise
                     last_error = exc
             if found:
                 continue
@@ -1744,7 +1795,8 @@ def fetch_repository_bundle(game_id: str, *, timeout: int = DEFAULT_TIMEOUT, cac
                     # total transfer deadline must cover a fresh branch download,
                     # while the request still keeps its per-read socket timeout.
                     request_timeout = max(timeout, 120) if cache_options else timeout
-                    raw, manifest = _request_bytes(url, timeout=request_timeout, **cache_options)
+                    request_source = _gitlab_request_bytes if game_id == "hsr" else _request_bytes
+                    raw, manifest = request_source(url, timeout=request_timeout, **cache_options)
                     files[spec.key] = _decode_json(raw, url=url)
                     manifests.append({"key": spec.key, "path": relative_path, **manifest})
                     if manifest.get("cache_stale"):
@@ -1755,6 +1807,8 @@ def fetch_repository_bundle(game_id: str, *, timeout: int = DEFAULT_TIMEOUT, cac
                     break
                 except RepositorySourceError as exc:
                     last_error = exc
+                    if game_id == "hsr" and current_cache() is not None and exc.code == "upstream_http_429":
+                        raise
                     if cache_options and exc.code != "upstream_http_404":
                         raise
                     if exc.code not in {"upstream_http_404"}:
@@ -4170,11 +4224,26 @@ def _normalize_candidate_source_order(rows: list[dict[str, Any]], *, source_id: 
     return normalized
 
 
+def _nte_stored_version_evidence(row: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    try:
+        provenance = json.loads(row.get("provenance_json") or "{}")
+        evidence = (provenance.get("version") or {}).get("regionalEvidence") or {}
+        return {
+            region: dict(item)
+            for region, item in evidence.items()
+            if region in {"CN", "Global"} and isinstance(item, dict)
+            and _valid_version(item.get("version"))
+            and re.fullmatch(r"[0-9a-f]{40}", str(item.get("commit_id") or ""))
+        }
+    except (TypeError, ValueError, AttributeError):
+        return {}
+
+
 def _apply_nte_first_seen_versions(
     rows: list[dict[str, Any]],
     *,
     existing_rows: Sequence[dict[str, Any]],
-    first_seen_by_id: Mapping[str, str],
+    first_seen_by_id: Mapping[str, Mapping[str, dict[str, str]]],
 ) -> dict[str, Any]:
     existing_by_id = {
         str(row.get("achievement_id") or row.get("id") or "").strip(): dict(row)
@@ -4184,11 +4253,32 @@ def _apply_nte_first_seen_versions(
     resolved = 0
     preserved = 0
     unresolved: list[str] = []
+    version_evidence: dict[str, dict[str, Any]] = {}
+    def display_version(item: Mapping[str, str]) -> str:
+        return ".".join(_valid_version(item.get("version")).split(".")[:2])
+
+    def bounded_evidence(item: Mapping[str, str] | None) -> bool:
+        return bool(item and _valid_version(item.get("previous_absent_version"))
+                    and re.fullmatch(r"[0-9a-f]{40}", str(item.get("previous_absent_commit") or "")))
+
     for row in rows:
         achievement_id = str(row.get("achievement_id") or "").strip()
         existing = existing_by_id.get(achievement_id) or {}
-        exact = str(first_seen_by_id.get(achievement_id) or "").strip()
         previous_version = _valid_version(existing.get("version"))
+        regional = _nte_stored_version_evidence(existing)
+        for region, item in (first_seen_by_id.get(achievement_id) or {}).items():
+            if (region not in regional or _version_less_than(item["version"], regional[region]["version"])
+                or (item["version"] == regional[region]["version"] and bounded_evidence(item))):
+                regional[region] = item
+        cn, global_release = regional.get("CN"), regional.get("Global")
+        proven_cn = cn if bounded_evidence(cn) else None
+        proven_global = global_release if bounded_evidence(global_release) else None
+        conflict = bool(proven_cn and proven_global and display_version(proven_cn) != display_version(proven_global))
+        previous_display = ".".join(previous_version.split(".")[:2])
+        chosen = (proven_cn or proven_global) if not previous_version else None
+        if conflict and previous_version:
+            # Show the alternative as a protected version diff; never select it automatically.
+            chosen = global_release if previous_display == display_version(cn) else cn
         try:
             provenance = json.loads(row.get("provenance_json") or "{}") if isinstance(row.get("provenance_json"), str) else dict(row.get("provenance_json") or {})
         except (TypeError, json.JSONDecodeError):
@@ -4197,15 +4287,16 @@ def _apply_nte_first_seen_versions(
             previous_provenance = json.loads(existing.get("provenance_json") or "{}") if isinstance(existing.get("provenance_json"), str) else dict(existing.get("provenance_json") or {})
         except (TypeError, json.JSONDecodeError):
             previous_provenance = {}
-        if exact:
-            exact_version = _valid_version(exact)
-            row["version"] = ".".join(exact_version.split(".")[:2]) if exact_version else "版本待確認"
+        if chosen:
+            row["version"] = display_version(chosen)
             provenance["version"] = {
                 "role": "primary_history",
                 "source": "nte_assets_git_history",
-                "firstSeenVersion": exact,
+                "firstSeenVersion": f"{chosen['version']} {chosen['region']}",
                 "versionSource": "git-history",
-                "rule": "first_global_release_snapshot_where_achievement_row_id_exists",
+                "releaseRegion": chosen["region"],
+                "commitId": chosen["commit_id"],
+                "rule": "first_observed_release_after_comparable_absence",
             }
             resolved += 1
         elif previous_version:
@@ -4227,9 +4318,14 @@ def _apply_nte_first_seen_versions(
                 "role": "unresolved",
                 "source": "nte_assets_git_history",
                 "versionSource": "git-history",
-                "reason": "no_reliable_global_history_evidence",
+                "reason": "no_reliable_cn_or_global_history_evidence",
             }
             unresolved.append(achievement_id)
+        if regional:
+            provenance["version"]["regionalEvidence"] = regional
+            version_evidence[achievement_id] = {
+                "cn": cn, "global": global_release, "selected": chosen, "conflict": conflict,
+            }
         try:
             raw = json.loads(row.get("raw_json") or "{}") if isinstance(row.get("raw_json"), str) else dict(row.get("raw_json") or {})
         except (TypeError, json.JSONDecodeError):
@@ -4244,6 +4340,7 @@ def _apply_nte_first_seen_versions(
         "preserved_count": preserved,
         "unresolved_count": len(unresolved),
         "unresolved_ids": unresolved[:200],
+        "version_evidence": version_evidence,
     }
 
 
@@ -4452,7 +4549,6 @@ def _apply_zzz_new_row_primary_versions(
 
 def write_source_cache(data_dir: Path, game_id: str, *, rows: Sequence[dict[str, Any]], metadata: Mapping[str, Any]) -> Path:
     path = source_cache_path(data_dir, game_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "schema_version": 1,
         "source_architecture_version": SOURCE_ARCHITECTURE_VERSION,
@@ -4461,6 +4557,29 @@ def write_source_cache(data_dir: Path, game_id: str, *, rows: Sequence[dict[str,
         "metadata": dict(metadata),
         "rows": list(rows),
     }
+    if game_id in {"genshin", "hsr"}:
+        temp = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                             prefix=path.name + ".", suffix=".tmp", delete=False) as stream:
+                temp = Path(stream.name)
+                json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"), default=str)
+            temp.replace(path)
+        except OSError as error:
+            # The fetched candidate is valid even if an optional cache cannot be saved.
+            # Never turn a local cache collision into a source-unavailable preview.
+            if isinstance(metadata, dict):
+                metadata["cache_write_warning"] = type(error).__name__
+                metadata.setdefault("warnings", []).append("來源已取得，但本機來源快取未能保存；本次預覽仍可供審查，下次抓取將重新下載。")
+        finally:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str), encoding="utf-8")
     temp.replace(path)
@@ -4468,6 +4587,10 @@ def write_source_cache(data_dir: Path, game_id: str, *, rows: Sequence[dict[str,
 
 
 def prepare_repository_candidate(game_id: str, *, data_dir: Path, timeout: int = DEFAULT_TIMEOUT, verified_snapshot_rows: Sequence[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    if game_id in {"genshin", "hsr"} and current_cache() is None:
+        with cache_scope(game_id, Path(data_dir) / "sources" / game_id / "gitlab-http-cache"):
+            return prepare_repository_candidate(game_id, data_dir=data_dir, timeout=timeout,
+                                                verified_snapshot_rows=verified_snapshot_rows)
     definition = definition_for(game_id)
     cache_options = {"cache_dir": Path(data_dir) / "sources" / game_id / "http-cache"} if game_id in {"wuwa", "nte"} else {}
     bundle = fetch_repository_bundle(game_id, timeout=timeout, **cache_options)
@@ -4484,6 +4607,24 @@ def prepare_repository_candidate(game_id: str, *, data_dir: Path, timeout: int =
         fetch_localizations = {'genshin': fetch_genshin_localizations, 'hsr': fetch_hsr_localizations, 'zzz': fetch_zzz_localizations, 'wuwa': fetch_wuwa_localizations, 'nte': fetch_nte_localizations}[game_id]
         localization_options = {'cache_dir': Path(data_dir) / 'sources' / game_id / 'localization-http-cache'} if game_id in {'wuwa', 'nte'} else {}
         overlay, localization_warnings = fetch_localizations(bundle, parsed, timeout=min(timeout, 15), **localization_options)
+        if game_id in {"genshin", "hsr"} and current_cache() is not None:
+            current_cache().raise_if_limited()
+        if game_id == "nte" and overlay.get("source_commit") == bundle.source_ref:
+            items = overlay.get("items") or {}
+            for row in primary_rows:
+                simplified = (items.get(row["achievement_id"]) or {}).get("zh-Hans") or {}
+                fallback = {
+                    field: simplified[field].strip()
+                    for field in ("name", "condition")
+                    if _looks_like_unresolved_source_text(row.get(field))
+                    and isinstance(simplified.get(field), str)
+                    and not _looks_like_unresolved_source_text(simplified[field])
+                }
+                if fallback:
+                    row.update(fallback)
+                    provenance = json.loads(row["provenance_json"])
+                    provenance.update(dict.fromkeys(fallback, "primary_localization_zh_hans_fallback"))
+                    row["provenance_json"] = json.dumps(provenance, ensure_ascii=False, separators=(",", ":"))
         attach_localizations(primary_rows, overlay)
         bundle.warnings.extend(localization_warnings)
         localization_metadata = {
@@ -4592,20 +4733,26 @@ def prepare_repository_candidate(game_id: str, *, data_dir: Path, timeout: int =
         )
         primary_default_inference["first_seen_version_resolution"] = zzz_version_history
     elif game_id == "nte":
-        # Rows without a resolved title/condition are isolated below regardless
-        # of version, so history requests cannot make them syncable yet.
-        new_primary_ids = {
+        # Rows still missing a title/condition after the Simplified Chinese
+        # fallback are isolated regardless of version.
+        cn_evidence_ids = {
+            str(row.get("achievement_id") or row.get("id") or "")
+            for row in (verified_snapshot_rows or [])
+            if "CN" in _nte_stored_version_evidence(row)
+        }
+        version_check_ids = {
             str(row.get("achievement_id") or "").strip()
             for row in primary_rows
             if str(row.get("achievement_id") or "").strip()
-            and str(row.get("achievement_id") or "").strip() not in existing_ids
+            and (str(row.get("achievement_id") or "").strip() not in existing_ids
+                 or str(row.get("achievement_id") or "").strip() in cn_evidence_ids)
             and str(row.get("name") or "").strip()
             and not _looks_like_unresolved_source_text(row.get("name"))
             and str(row.get("condition") or "").strip()
             and not _looks_like_unresolved_source_text(row.get("condition"))
         }
         nte_first_seen_versions, nte_version_history = _resolve_nte_first_seen_versions(
-            new_primary_ids,
+            version_check_ids,
             repository_url=definition.repository_url,
             timeout=timeout,
         )
@@ -4615,6 +4762,8 @@ def prepare_repository_candidate(game_id: str, *, data_dir: Path, timeout: int =
             first_seen_by_id=nte_first_seen_versions,
         )
         primary_default_inference["first_seen_version_resolution"] = nte_version_history
+    if game_id in {"genshin", "hsr"} and current_cache() is not None:
+        current_cache().raise_if_limited()
     rows, catalog_preservation = preserve_from_verified_catalog(
         primary_rows,
         verified_snapshot_rows or [],
@@ -4680,6 +4829,15 @@ def prepare_repository_candidate(game_id: str, *, data_dir: Path, timeout: int =
         "source_order_normalized_count": source_order_normalized_count,
     }
     source_conflicts: dict[str, list[dict[str, Any]]] = {}
+    if game_id == "nte":
+        for achievement_id, evidence in (primary_default_inference.get("version_evidence") or {}).items():
+            if evidence["conflict"]:
+                source_conflicts.setdefault(achievement_id, []).append({
+                    "kind": "nte_regional_version_conflict",
+                    "message": "國服與 Global 的成就版本證據不同，請逐筆確認。",
+                    "cn": evidence["cn"],
+                    "global": evidence["global"],
+                })
     for item in catalog_preservation.get("isolated_rows") or []:
         achievement_id = str(item.get("achievement_id") or "")
         if achievement_id:
@@ -4737,7 +4895,10 @@ def prepare_repository_candidate(game_id: str, *, data_dir: Path, timeout: int =
         "suspected_removed_ids": suspected_removed_ids,
         "suspected_removed_details": suspected_removed_details,
         "primary_fields_authoritative": True,
-        "version_authority": "primary_repository_history_then_verified_catalog_snapshot",
+        "version_authority": (
+            "nte_cn_release_history_with_global_comparison" if game_id == "nte"
+            else "primary_repository_history_then_verified_catalog_snapshot"
+        ),
         "local_game_files_used": False,
         "guide_data_used": False,
         "source_complete": source_complete,
@@ -4780,6 +4941,8 @@ def prepare_repository_candidate(game_id: str, *, data_dir: Path, timeout: int =
         }
         for row in rows
     ]
+    if game_id in {"genshin", "hsr"} and current_cache() is not None:
+        metadata["gitlab_transport"] = dict(current_cache().stats)
     cache = write_source_cache(data_dir, game_id, rows=cache_rows, metadata=metadata)
     metadata["cache_file"] = cache.relative_to(Path(data_dir).parent).as_posix() if Path(data_dir).parent in cache.parents else cache.name
     source_payload = {

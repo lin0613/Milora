@@ -10,6 +10,7 @@ LANGUAGE_FILES = {
     "en": "TextMap/TextMap_MediumEN.json",
     "ja": "TextMap/TextMap_MediumJP.json",
     "zh-Hans": "TextMap/TextMap_MediumCHS.json",
+    "ko": "TextMap/TextMap_MediumKR.json",
 }
 GITLAB_PROJECT = "Dimbreath/animegamedata2"
 FIELDS = ("name", "condition", "category")
@@ -158,11 +159,13 @@ def build_genshin_localizations(rows: Sequence[Mapping[str, Any]], groups: Any,
 def fetch_genshin_localizations(bundle: Any, parsed: Any, *, timeout: int = 15,
                                request_json: Callable[[str], Any] | None = None) -> tuple[dict[str, Any], list[str]]:
     """Optional isolated fetch. Failures are returned, never raised into sync."""
-    from backend.services.game_data_sources import _request_bytes, _decode_json
+    from backend.services.game_data_sources import _decode_json
+    from backend.services.gitlab_sync_cache import current_cache, request_bytes
+    client = current_cache()
     def request(url: str) -> Any:
         if request_json:
             return request_json(url)
-        raw, _ = _request_bytes(url, timeout=timeout, attempts=1, max_bytes=96 * 1024 * 1024)
+        raw, _ = request_bytes(url, timeout=timeout, attempts=1, max_bytes=96 * 1024 * 1024, client=client)
         return _decode_json(raw, url=url)
     warnings: list[str] = []
     try:
@@ -183,12 +186,24 @@ def fetch_genshin_localizations(bundle: Any, parsed: Any, *, timeout: int = 15,
                 raise ValueError("Missing verified source path: " + key)
             if request(base + path) != bundle.files.get(key):
                 raise ValueError("Source changed during fetch: " + key)
-        language_maps = {}
-        for language, path in LANGUAGE_FILES.items():
+        def fetch_language(entry):
+            language, path = entry
             try:
-                language_maps[language] = request(base + path)
+                return language, request(base + path), ""
             except Exception as exc:
-                warnings.append(f"{language} 成就翻譯未取得（{type(exc).__name__}）；保留原文備援。")
+                return language, None, f"{language} 成就翻譯未取得（{type(exc).__name__}）；保留原文備援。"
+        # Fetch on demand; do not queue more languages after a source rate limit.
+        fetched = []
+        for entry in LANGUAGE_FILES.items():
+            if client is not None:
+                client.raise_if_limited()
+            fetched.append(fetch_language(entry))
+        language_maps = {}
+        for language, values, warning in fetched:
+            if values is not None:
+                language_maps[language] = values
+            if warning:
+                warnings.append(warning)
         overlay = build_genshin_localizations(parsed.rows, bundle.files["groups"],
                     parsed.diagnostics.get("detected_fields") or {}, language_maps, commit=commit)
         for language, counts in overlay["coverage"].items():

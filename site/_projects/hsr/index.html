@@ -3,16 +3,18 @@
 <html lang="zh-Hant" data-game-id="hsr">
 <head>
 <meta charset="UTF-8">
-<script defer src="/assets/shared/i18n.js?v=20260930-language-globe"></script>
-<script defer src="/assets/shared/i18n-public-extra.js?v=20261004-milora-brand"></script>
-<script defer src="/assets/shared/i18n-public-ui.js?v=20261001-game-auth-ui"></script>
-<script defer src="/assets/shared/i18n-game-ui.js?v=20261003-manual-content"></script>
+<script defer src="/assets/shared/i18n.js?v=20261121-trim-routine-audit-16410&amp;rev=guide-l10n"></script>
+<script defer src="/assets/shared/i18n-public-extra.js?v=20261121-trim-routine-audit-16410"></script>
+<script defer src="/assets/shared/i18n-public-ui.js?v=20261121-trim-routine-audit-16410"></script>
+<script defer src="/assets/shared/i18n-game-ui.js?v=20261121-trim-routine-audit-16410"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="description" content="崩壞：星穹鐵道成就紀錄器，可查詢成就條件、分類與版本並記錄完成進度。">
 <meta name="robots" content="noindex,follow">
-<link rel="canonical" href="https://miloratool.tdvr.tw/hsr/">
+<link rel="canonical" href="http://127.0.0.1:8000/hsr/">
 <link rel="stylesheet" href="/assets/shared/common.css">
-<script defer src="/assets/shared/runtime.js?v=20260928-auth-link-token-handling-1525"></script>
+<script defer src="/assets/shared/runtime.js?v=20261121-trim-routine-audit-16410"></script>
+<link rel="stylesheet" href="/assets/shared/achievement-scroll-reveal.css?v=20261121-trim-routine-audit-16410">
+<script defer src="/assets/shared/achievement-scroll-reveal.js?v=20261121-trim-routine-audit-16410"></script>
 <title>崩壞：星穹鐵道成就紀錄器｜milora</title>
 <style>
 :root{--bg:#080d13;--panel:#111a24;--panel2:#182532;--line:#2b3a4d;--text:#eef5fb;--muted:#95a9bd;--a:#62dbc9;--b:#88aaff;--gold:#ffd477;--danger:#ff7f8b;--ok:#76e4a4}
@@ -189,7 +191,7 @@ body.gameProjectPage header .wrap{padding-left:16px!important}
 .notificationBadge{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--danger);color:#fff;font-size:11px;font-weight:900;margin-left:5px}.notificationBadge[hidden]{display:none}.notificationList{display:grid;gap:10px}.notificationCard{padding:13px;border:1px solid var(--line);border-radius:13px;background:#0b121a}.notificationCard.unread{border-color:rgba(98,219,201,.55)}.notificationCard h4{margin:0 0 7px}.notificationCard p{white-space:pre-wrap;line-height:1.6}.notificationMeta{color:var(--muted);font-size:12px}.notificationActions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}.notificationLink{color:var(--a);font-weight:900;text-decoration:none}.homeNotice{padding:15px 17px;border:1px solid var(--line);border-left:4px solid var(--a);border-radius:14px;background:#0b121a;line-height:1.6}.homeNotice.unread{border-color:rgba(98,219,201,.55)}.homeNotice.warning{border-left-color:var(--gold)}.homeNotice.danger{border-left-color:var(--danger)}.homeNotice.success{border-left-color:var(--ok)}.homeNotice.update{border-left-color:#7aa2ff;background:rgba(88,118,255,.08)}.announcementSummary{display:flex;align-items:flex-start;gap:10px}.announcementSummary h3{min-width:0;flex:1;margin:0 0 5px;font-size:15px}.announcementLevelBadge{display:inline-flex;align-items:center;padding:2px 8px;border:1px solid var(--line);border-radius:999px;font-size:11px;font-weight:900;margin-right:7px;vertical-align:middle}.announcementLevelBadge.update{border-color:rgba(122,162,255,.6);color:#b8c9ff}.announcementDetails p{margin:0;white-space:pre-wrap;line-height:1.6}.announcementDetails time{display:block;margin-top:7px;color:var(--muted);font-size:12px}.homeNotice .notificationMeta{margin-top:7px}
 .pager{flex-wrap:wrap}.pageJumpLabel{display:inline-flex;align-items:center;gap:5px;color:var(--muted);white-space:nowrap}.pageJumpLabel select{min-height:36px;max-width:88px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text)}
 </style>
-<script defer src="/assets/shared/live-updates.js?v=20261003-refresh-i18n"></script>
+<script defer src="/assets/shared/live-updates.js?v=20261121-trim-routine-audit-16410"></script>
 </head>
 <body class="gameProjectPage">
 <!-- achievement-search-performance-fix-v2 -->
@@ -200,7 +202,7 @@ body.gameProjectPage header .wrap{padding-left:16px!important}
 
 
 <header><div class="wrap top">
- <div><h1>崩壞：星穹鐵道成就紀錄器</h1><p id="gameCatalogVersion">目前更新到4.6版本｜有bug請回報</p></div>
+ <div><h1>崩壞：星穹鐵道成就紀錄器</h1><p id="gameCatalogVersion">正在讀取版本資訊｜有bug請回報</p></div>
  <div class="accountActions">
   <button class="secondary" id="notificationBtn" hidden>通知<span class="notificationBadge" id="notificationBadge" hidden>0</span></button>
   <button class="secondary" id="supportBtn" hidden aria-hidden="true" style="display:none!important">問題回報</button>
@@ -368,6 +370,7 @@ body.gameProjectPage header .wrap{padding-left:16px!important}
 
 <dialog id="supportDialog"><div class="dialogHead"><h2>問題回報與客服單</h2><button class="secondary" id="closeSupportBtn">關閉</button></div><div class="dialogBody"><div class="sectionCard"><h3>建立新客服單</h3><form id="supportCreateForm" class="formGrid"><label class="full">主旨<input id="supportSubject" maxlength="200" required></label><label class="full">問題說明<textarea class="compactText" id="supportMessage" maxlength="5000" required></textarea></label><div class="adminFormActions full"><button class="primary" type="submit">送出</button></div></form></div><h3>我的客服單</h3><div id="mySupportList" class="stack"></div></div></dialog>
 
+<script src="/assets/shared/achievement-catalog-cache.js?v=20261121-trim-routine-audit-16410"></script>
 <script>
 const OFFICIAL_PAGE="https://gitlab.com/Dimbreath/turnbasedgamedata";
 const GAME_ID="hsr";
@@ -379,7 +382,8 @@ const DATA_KEY="崩鐵成就資料_v2_官方順序";
 const META_KEY="崩鐵成就同步資訊_v2_官方順序";
 const GUEST_PROGRESS_KEY="崩鐵成就訪客進度_v1";
 let managedCategoryRank=new Map();
-let baseData=readJson(DATA_KEY,[]);
+let catalogLoadRevision=0;
+let baseData=window.AchievementCatalogCache?.readLegacy(GAME_ID)||[];
 let data=[...baseData];
 let completed=new Set();
 let currentUser=null;
@@ -872,12 +876,7 @@ function officialZhTwRow(item){
  return uniqueOneEditOfficialName(name);
 }
 function achievementLocalizedField(item,field){
- const language=window.MiloraI18n?.getLanguage()||'zh-Hant',values=item?.localizations||{};
- const selected=values[language]?.[field];
- if(language!=='zh-Hant'&&typeof selected==='string'&&selected.trim())return selected.trim();
- if(typeof item?.[field]==='string'&&item[field].trim())return '';
- for(const code of [...new Set([language,'zh-Hant','zh-Hans','en'])]){const value=values[code]?.[field];if(typeof value==='string'&&value.trim())return value.trim()}
- return '';
+ return window.MiloraI18n?.achievementLocalizedField?.(item,field)||'';
 }
 function manualCategoryDisplayName(category){const item=data.find(item=>String(item.category||'')===category&&achievementLocalizedField(item,'category'));return item?achievementLocalizedField(item,'category'):category}
 window.addEventListener('milora-language-change',()=>{achievementSearchIndexSource=null;renderCategorySelect();render({skipFilterOptions:true})});
@@ -1107,6 +1106,7 @@ function render(options={}){if(!options.skipFilterOptions)updateDependentFilters
   ?`<section class="relatedGroup ${unit.relationType==="stage"?"stageGroup":"exclusiveGroup"}" data-relation-group="${esc(unit.group)}"><div class="relatedGroupLabel">${unit.relationType==="stage"?"階段":"互斥"}</div>${unit.items.map(renderAchievementCard).join("")}</section>`
   :renderAchievementCard(unit.items[0])
  ).join("");
+ window.MiloraAchievementReveal?.observe($("list"));
  $("empty").hidden=pageUnits.length>0;
  document.querySelectorAll(".check").forEach(el=>el.onchange=async()=>{
   const achievementId=el.dataset.id;
@@ -1235,8 +1235,16 @@ async function loadCustomizations(){
   refreshIncompleteFilterSnapshot();
 }catch(err){console.warn("讀取成就自訂資料失敗",err)}
 }
-function saveData(meta={}){localStorage.setItem(DATA_KEY,JSON.stringify(baseData));localStorage.setItem(META_KEY,JSON.stringify(meta))}
+async function restoreCachedCatalog(){
+ const revision=catalogLoadRevision;
+ const cached=await window.AchievementCatalogCache?.load(GAME_ID);
+ if(revision!==catalogLoadRevision||!cached?.length)return;
+ baseData=cached;
+ data=[...baseData];
+}
+function saveData(meta={}){void window.AchievementCatalogCache?.save(GAME_ID,baseData,meta)}
 async function syncOfficial(){
+ catalogLoadRevision+=1;
  try{
   const obj=await apiJson(`${GAME_API_BASE}/catalog`);
   setManagedCategoryOrder(obj.categories||[]);
@@ -1775,6 +1783,7 @@ initGameSelector();
 
 (async()=>{
  $("appShell").hidden=false;
+ await restoreCachedCatalog();
  rebuildChoiceGroupMaps();
  loadGuestProgress();
  normalizeCurrentChoiceProgress(true);

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping
 
 REPOSITORY = 'https://github.com/Arikatsu/WutheringWaves_Data'
-LANGUAGES = ('en', 'ja', 'zh-Hans')
+LANGUAGES = ('en', 'ja', 'zh-Hans', 'ko')
 
 
 def build_wuwa_localizations(bundle: Any, parsed: Any, languages: Mapping[str, Any], *, commit: str) -> dict:

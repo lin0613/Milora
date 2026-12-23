@@ -8,7 +8,7 @@ SCHEMA_SQL = """create table if not exists manual_content_localizations (
  updated_at integer not null,
  primary key(resource_type,game_id,resource_id,language)
 )"""
-LANGUAGES = ('en', 'ja', 'zh-Hans')
+LANGUAGES = ('en', 'ja', 'ko', 'zh-Hans')
 FIELD_LIMITS = {'achievement': {'name': 300, 'condition': 5000},
                 'category': {'name': 200}, 'redeem_game': {'name': 120}}
 

@@ -6,7 +6,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping
 
-LANGUAGES = {'en': 'EN', 'ja': 'JP', 'zh-Hans': 'CHS'}
+LANGUAGES = {'en': 'EN', 'ja': 'JP', 'zh-Hans': 'CHS', 'ko': 'KR'}
 PROJECT = 'Dimbreath/turnbasedgamedata'
 
 
@@ -40,11 +40,13 @@ def build_hsr_localizations(bundle: Any, parsed: Any,
 
 def fetch_hsr_localizations(bundle: Any, parsed: Any, *, timeout: int = 15,
                             request_json: Callable[[str], Any] | None = None) -> tuple[dict, list[str]]:
-    from backend.services.game_data_sources import _request_bytes, _decode_json
+    from backend.services.game_data_sources import _build_text_map, _decode_json
+    from backend.services.gitlab_sync_cache import current_cache, request_bytes
+    client = current_cache()
     def request(url):
         if request_json:
             return request_json(url)
-        raw, _ = _request_bytes(url, timeout=timeout, attempts=1, max_bytes=96 * 1024 * 1024)
+        raw, _ = request_bytes(url, timeout=timeout, attempts=1, max_bytes=96 * 1024 * 1024, client=client)
         return _decode_json(raw, url=url)
     warnings = []
     try:
@@ -64,20 +66,43 @@ def fetch_hsr_localizations(bundle: Any, parsed: Any, *, timeout: int = 15,
                 raise ValueError('Unverified source path: ' + key)
             if request(base + path) != bundle.files[key]:
                 raise ValueError('Source changed: ' + key)
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            list(pool.map(verify, [key for key in keys if key in bundle.files]))
+        if client is None:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(verify, [key for key in keys if key in bundle.files]))
+        else:
+            for key in keys:
+                if key in bundle.files:
+                    client.raise_if_limited()
+                    verify(key)
         def fetch_language(entry):
             language, suffix = entry
             try:
-                maps = {'textmap': request(base + f'TextMap/TextMap{suffix}.json')}
+                if language == 'ko':
+                    # The current HSR Korean secondary map is exported in two shards.
+                    parts = []
+                    for index in (0, 1):
+                        if client is not None:
+                            client.raise_if_limited()
+                        parts.append(request(base + f'TextMap/TextMapKR_{index}.json'))
+                    maps = {'textmap': _build_text_map(*parts)}
+                else:
+                    maps = {'textmap': request(base + f'TextMap/TextMap{suffix}.json')}
                 # When primary uses the main map, translations must too.
                 if 'textmap_main' in bundle.files:
+                    if language == 'ko' and client is not None:
+                        client.raise_if_limited()
                     maps['textmap_main'] = request(base + f'TextMap/TextMapMain{suffix}.json')
                 return language, maps, ''
             except Exception as exc:
                 return language, None, f'{language} 崩鐵翻譯未取得（{type(exc).__name__}）；保留原文備援。'
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            fetched = list(pool.map(fetch_language, LANGUAGES.items()))
+        if client is None:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                fetched = list(pool.map(fetch_language, LANGUAGES.items()))
+        else:
+            fetched = []
+            for entry in LANGUAGES.items():
+                client.raise_if_limited()
+                fetched.append(fetch_language(entry))
         maps = {}
         for language, values, warning in fetched:
             if warning: warnings.append(warning)

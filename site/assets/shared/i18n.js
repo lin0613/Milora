@@ -1,14 +1,15 @@
 (function () {
   'use strict';
   if (window.MiloraI18n) return;
-  const languages = Object.freeze(['zh-Hant', 'en', 'ja', 'zh-Hans']);
+  const languages = Object.freeze(['zh-Hant', 'en', 'ja', 'zh-Hans', 'ko']);
   const storageKey = 'milora_language';
-  const labels = {'zh-Hant': '繁體中文', en: 'English', ja: '日本語', 'zh-Hans': '简体中文'};
+  const labels = {'zh-Hant': '繁體中文', en: 'English', ja: '日本語', 'zh-Hans': '简体中文', ko: '한국어'};
   const dictionaries = {
     'zh-Hant': {'language.label': '語言'},
     en: {'language.label': 'Language'},
     ja: {'language.label': '言語'},
-    'zh-Hans': {'language.label': '语言'}
+    'zh-Hans': {'language.label': '语言'},
+    ko: {'language.label': '언어'}
   };
   const isLanguage = value => languages.includes(value);
   function detectLanguage() {
@@ -16,6 +17,7 @@
       const tag = String(value).toLowerCase();
       if (/^en(?:-|$)/.test(tag)) return 'en';
       if (/^ja(?:-|$)/.test(tag)) return 'ja';
+      if (/^ko(?:-|$)/.test(tag)) return 'ko';
       if (/^zh(?:-|$)/.test(tag)) return /(?:hans|cn|sg)/.test(tag) ? 'zh-Hans' : 'zh-Hant';
     }
     return 'zh-Hant';
@@ -34,6 +36,16 @@
     for (const code of fallbackChain(value)) {
       const text = values && Object.prototype.hasOwnProperty.call(values, code) ? values[code] : null;
       if (typeof text === 'string' && text.trim()) return text;
+    }
+    return '';
+  }
+  function achievementLocalizedField(item, field) {
+    const values = item?.localizations || {}, selected = values[language]?.[field];
+    if (language !== 'zh-Hant' && typeof selected === 'string' && selected.trim()) return selected.trim();
+    if (typeof item?.[field] === 'string' && item[field].trim()) return '';
+    for (const code of [...new Set([language, 'zh-Hant', 'zh-Hans', 'en'])]) {
+      const value = values[code]?.[field];
+      if (typeof value === 'string' && value.trim()) return value.trim();
     }
     return '';
   }
@@ -90,7 +102,7 @@
     return true;
   }
   window.MiloraI18n = Object.freeze({languages, labels: Object.freeze(labels), storageKey,
-    getLanguage: () => language, detectLanguage, fallbackChain, localized, t, register, apply, setLanguage});
+    getLanguage: () => language, detectLanguage, fallbackChain, localized, achievementLocalizedField, t, register, apply, setLanguage});
   window.addEventListener('storage', event => {
     if (event.key === storageKey && (event.newValue === null || isLanguage(event.newValue))) {
       setLanguage(event.newValue || detectLanguage(), {persist: false});

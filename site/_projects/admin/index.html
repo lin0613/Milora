@@ -6,8 +6,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow,noarchive">
 <link rel="stylesheet" href="/assets/shared/common.css">
-<script defer src="/assets/shared/runtime.js?v=20260928-auth-link-token-handling-1525"></script>
-<script defer src="/assets/shared/admin-console.js?v=20261003-zzz-complete-rewards&amp;style=5"></script>
+<script defer src="/assets/shared/runtime.js?v=20261121-trim-routine-audit-16410"></script>
+<script defer src="/assets/shared/admin-console.js?v=20261121-trim-routine-audit-16410&amp;style=5&amp;nte-version=2&amp;sync-languages=2&amp;zzz-preview=3"></script>
 <title>後台管理｜milora</title>
 <style>
 :root{--bg:#080d13;--panel:#111a24;--panel2:#182532;--line:#2b3a4d;--text:#eef5fb;--muted:#95a9bd;--a:#62dbc9;--b:#88aaff;--gold:#ffd477;--danger:#ff7f8b;--ok:#76e4a4}
@@ -253,6 +253,7 @@ body.gameProjectPage header .wrap{padding-left:16px!important}
 @media(min-width:761px){.governanceFilterFields select{flex:1 1 145px;width:auto}}
 #adminReportsBody .detailsBox,.ticketMessage p{white-space:pre-wrap;overflow-wrap:anywhere}#adminReportsBody .reportAdminNote{width:100%;min-height:100px;resize:vertical}
 #overviewOpenSupportBtn{color:var(--text);font:inherit;text-align:left;cursor:pointer;background:transparent}
+#redeemGameForm>label{align-content:start}#redeemGameName,#redeemGameId{height:42px}
 </style>
 <style id="remove-top-sync-button">#syncBtn{display:none!important}</style>
 <style id="standaloneAdminStyles">
@@ -271,7 +272,7 @@ body.standaloneAdminPage .standaloneAdminGateCard p{margin:0;color:var(--muted);
 body.standaloneAdminPage .standaloneAdminGateCard button{margin-top:18px}
 @media(max-width:620px){body.standaloneAdminPage #adminDialog>.dialogHead{padding:14px 12px}body.standaloneAdminPage #adminDialog>.dialogBody{padding:12px 10px 24px}}
 </style>
-<script defer src="/assets/shared/live-updates.js?v=20260928-auth-link-token-handling-1525"></script>
+<script defer src="/assets/shared/live-updates.js?v=20261121-trim-routine-audit-16410"></script>
 </head>
 <body class="gameProjectPage standaloneAdminPage">
 <!-- achievement-search-performance-fix-v2 -->
@@ -613,7 +614,7 @@ body.standaloneAdminPage .standaloneAdminGateCard button{margin-top:18px}
       <input id="redeemGameOriginalId" type="hidden">
       <input id="redeemGameOrder" type="hidden" value="0">
       <label>遊戲名稱<input id="redeemGameName" maxlength="120" required></label>
-      <label>遊戲 ID<input id="redeemGameId" maxlength="40" required placeholder="例如 hna"></label>
+      <label>遊戲 ID<input id="redeemGameId" maxlength="40" required placeholder="例如 hna" aria-describedby="redeemGameIdHint"><span id="redeemGameIdHint" class="small"></span></label>
       <label>狀態<select id="redeemGameEnabled"><option value="true">啟用</option><option value="false">停用</option></select></label>
       <label class="full">備註<input id="redeemGameNote" maxlength="1000"></label>
       <div class="adminFormActions full"><button class="secondary" id="clearRedeemGameBtn" type="button">清除表單</button><button class="primary" type="submit">儲存遊戲</button></div>
@@ -675,6 +676,7 @@ body.standaloneAdminPage .standaloneAdminGateCard button{margin-top:18px}
   <section class="adminPanel" id="adminPanelBackups" hidden>
    <div class="adminToolbar"><div class="adminSummary" id="backupSummary">正在載入備份資料……</div><div class="adminSystemActions"><button class="secondary" id="refreshBackupsBtn" type="button">重新整理</button><button class="dangerBtn" id="deleteAllBackupsBtn" type="button">一鍵刪除全部備份</button><button class="primary" id="createBackupFromPanelBtn" type="button">建立新備份</button></div></div>
    <div class="adminDangerNotice">還原備份會把帳號、登入階段、進度與後台資料回到該備份時間。系統會先建立一份還原前安全備份；完成後可能需要重新登入。</div>
+   <p class="small">列表先顯示檔案資料，不會自動逐份掃描。請按「檢查」驗證指定備份；檔案變更或後端重啟後需重新檢查。真正還原前，後端仍會再次完整驗證。</p>
    <div class="adminTableWrap" style="margin-top:12px"><table class="adminTable backupTable"><thead><tr><th>檔名</th><th>建立時間</th><th>大小</th><th>完整性</th><th>操作</th></tr></thead><tbody id="backupTableBody"></tbody></table></div>
   </section>
 
@@ -689,6 +691,8 @@ body.standaloneAdminPage .standaloneAdminGateCard button{margin-top:18px}
   <section class="adminPanel" id="adminPanelHealth" hidden>
    <div class="adminToolbar"><div class="adminSummary" id="healthSummary">正在執行完整健康檢查……</div><button class="primary" id="refreshHealthBtn" type="button">重新檢查</button></div>
    <div class="adminFeatureGrid" id="healthFeatureGrid"></div>
+   <div class="sectionCard"><h3>容量與備份預警</h3><div id="healthCapacityAlerts" aria-live="polite"></div><p class="small">每 5 分鐘檢查；磁碟剩餘 ≤10／5／1 GiB 分別提醒／嚴重／危急。只通知站長，不寄信，不會自動刪除操作紀錄。</p></div>
+   <div class="sectionCard"><h3>操作紀錄容量與增長</h3><div id="healthAuditCapacity"></div></div>
    <div class="sectionCard"><h3>技術檢查明細</h3><div id="healthDetailList" class="healthDetailList"></div></div><div class="sectionCard"><h3>四遊資料狀態</h3><div id="healthGameList" class="healthList"></div></div>
   </section>
 
@@ -725,7 +729,19 @@ body.standaloneAdminPage .standaloneAdminGateCard button{margin-top:18px}
 
 <dialog id="announcementEditDialog" class="authDialog announcementEditDialog"><div class="dialogHead"><div><h2>編輯公告</h2><div class="small" id="announcementEditSubtitle"></div></div><button class="secondary" id="closeAnnouncementEditBtn" type="button">關閉</button></div><div class="dialogBody"><form id="announcementEditForm" class="formGrid"><input id="announcementEditId" type="hidden"><label class="full">標題<input id="announcementEditTitle" maxlength="200" required></label><label class="full">內容<textarea class="compactText" id="announcementEditBody" maxlength="5000" required></textarea></label><label>類型<select id="announcementEditLevel"><option value="info">一般</option><option value="success">成功</option><option value="warning">提醒</option><option value="danger">重要</option><option value="update">更新</option></select></label><label>顯示設定<select id="announcementEditState"><option value="active">啟用</option><option value="inactive">停用</option></select></label><label><span>置頂</span><select id="announcementEditPinned"><option value="false">否</option><option value="true">是</option></select></label><label>開始顯示時間<input id="announcementEditStartsAt" type="datetime-local"></label><label>結束顯示時間<input id="announcementEditEndsAt" type="datetime-local"></label><div class="announcementEditNotice full">儲存修改後，此公告會重新顯示為使用者的未讀公告。</div><div class="adminFormActions full"><button class="secondary" id="cancelAnnouncementEditBtn" type="button">取消</button><button class="primary" type="submit">儲存變更</button></div></form></div></dialog>
 
-<dialog id="auditDetailDialog" class="authDialog auditDetailDialog"><div class="dialogHead"><div><h2>操作紀錄詳細資料</h2><div class="small" id="auditDetailSubtitle"></div></div><div class="auditDetailToolbar"><button class="secondary" id="copyAuditDetailBtn" type="button">複製內容</button><button class="secondary" id="closeAuditDetailBtn" type="button">關閉</button></div></div><div class="dialogBody"><div id="auditDetailContent"></div></div></dialog>
+<dialog id="auditDetailDialog" class="authDialog auditDetailDialog auditSummaryFirst" aria-labelledby="auditDetailTitle">
+ <div class="dialogHead"><div class="auditHeadlineBlock">
+  <div class="auditDialogTopic small" id="auditDetailTopic">操作紀錄</div>
+  <div class="auditHeadlineLine"><h2 id="auditDetailTitle">操作紀錄詳細資料</h2><span class="auditResultStatus" id="auditDetailStatus" hidden></span></div>
+  <p class="auditLead" id="auditDetailLead" hidden></p><div class="small" id="auditDetailSubtitle"></div>
+ </div></div>
+ <div class="dialogBody"><div id="auditDetailContent"></div></div>
+ <div class="auditDetailToolbar auditDetailFooter">
+  <button class="secondary" id="returnAuditGroupBtn" type="button" hidden>返回這組紀錄</button>
+  <button class="secondary" id="copyAuditDetailBtn" type="button">複製完整紀錄</button>
+  <button class="secondary" id="closeAuditDetailBtn" type="button">關閉</button>
+ </div>
+</dialog>
 
 <dialog id="guideHistoryDialog" class="guideHistoryDialog"><div class="dialogHead"><div><h2 id="guideHistoryTitle">投稿內容</h2><div class="small" id="guideHistorySubtitle"></div></div><button class="secondary" id="closeGuideHistoryBtn" type="button">關閉</button></div><div class="dialogBody"><div class="guideHistoryMetaGrid"><div class="guideHistoryMeta"><span>狀態</span><strong><span class="statusBadge" id="guideHistoryStatus"></span></strong></div><div class="guideHistoryMeta"><span>提供者</span><strong id="guideHistoryProvider">—</strong></div><div class="guideHistoryMeta"><span>投稿時間</span><strong id="guideHistoryCreatedAt">—</strong></div><div class="guideHistoryMeta"><span>最後修改</span><strong id="guideHistoryUpdatedAt">—</strong></div><div class="guideHistoryMeta"><span>審核時間</span><strong id="guideHistoryReviewedAt">—</strong></div><div class="guideHistoryMeta"><span>審核人員</span><strong id="guideHistoryReviewer">—</strong></div></div><div class="guideHistoryNote" id="guideHistoryNote" hidden><strong>審核備註</strong><p id="guideHistoryNoteText"></p></div><article class="guideHistoryDocument" id="guideHistoryContent"></article></div></dialog>
 
@@ -832,6 +848,7 @@ let governanceState={scan:null,issues:[],actions:new Map(),draft:null,plan:null,
 let governanceProgressTimer=null;
 let userNotifications=[];
 let adminBackups=[];
+let adminBackupDatabase={},adminBackupLoadPromise=null,adminBackupCheckName="";
 let adminEmailLogs=[];
 let completionStatsMap=new Map();
 let eligibleUserCount=0;
@@ -844,6 +861,9 @@ let liveTimer=null;
 let livePollRunning=false;
 let adminTickets=[];
 let selectedAdminTicketId="";
+const adminSupportDrafts=new Map(),adminSupportSaving=new Set();
+let adminSupportReadToken=0;
+let adminEmailReadToken=0,redeemImportReadToken=0;
 let currentPage=1;
 let filteredCache=[];
 let achievementSearchIndexSource=null;
@@ -962,9 +982,21 @@ async function apiJson(path,options={}){
  try{body=await response.json()}catch{}
  if(!response.ok||body.ok===false){
   const detail=typeof body.detail==="string"?body.detail:"";
-  throw new Error(body.message||detail||`請求失敗（${response.status}）`);
+  const error=new Error(body.message||detail||`請求失敗（${response.status}）`);
+  error.status=response.status;
+  throw error;
  }
  return body;
+}
+function reportAdminIntent(action,targetId="",gameId="",succeeded=true){
+ if(currentUser?.role!=="admin")return;
+ // Only send the action, opaque ID, and outcome, never the content viewed or exported.
+ void apiJson("/api/admin/audit-intents",{method:"POST",keepalive:true,
+  body:JSON.stringify({action,target_id:String(targetId??""),game_id:String(gameId??""),succeeded:Boolean(succeeded)})
+ }).catch(error=>{
+  const cause=({401:"登入狀態已失效",403:"權限或安全驗證未通過",404:"找不到紀錄功能或操作目標",422:"紀錄資料未通過驗證",429:"操作過於頻繁"})[error.status]||(error.status?`服務回應 ${error.status}`:"連線未完成");
+  showAdminMessage(`操作紀錄未寫入：${cause}。這不代表原操作失敗。`,"error");
+ });
 }
 function formatLogoDebugTime(value){
  if(value===null||value===undefined||value==="")return "—";
@@ -1747,7 +1779,8 @@ async function pollLiveState(initial=false){
     showSessionNotice(`帳號「${previousEmail}」的登入狀態已失效，系統已自動登出。請重新登入；若仍無法登入，請聯絡管理員。`);
     return;
    }
-   if(auth.user&&(auth.user.email!==currentUser.email||auth.user.role!==currentUser.role||Boolean(auth.user.is_site_owner)!==Boolean(currentUser.is_site_owner))){
+   if(auth.user&&currentUser&&(auth.user.id!==currentUser.id||auth.user.email!==currentUser.email||auth.user.role!==currentUser.role||Boolean(auth.user.is_site_owner)!==Boolean(currentUser.is_site_owner))){
+    if(auth.user.id!==currentUser.id||auth.user.role!=="admin")clearAdminSupportSession();
     currentUser=auth.user;updateAccountHeader();syncSiteOwnerAdminAccess();
    }
   }
@@ -1757,38 +1790,133 @@ async function pollLiveState(initial=false){
   const previous=liveRevisions;
   const changed=scope=>Number(next[scope]||0)!==Number(previous[scope]||0);
   liveRevisions=next;
-  if(changed("catalog"))await syncOfficial(true);
-  if(changed("stats"))await loadPublicCompletionStats(true);
   if(changed("notifications")&&currentUser)await loadUserNotifications(true);
-    if(changed("support")){if(currentUser&&$("supportDialog").open)await loadMySupport();if(currentUser?.role==="admin"&&$("adminDialog").open&&!$("adminPanelSupport").hidden)await loadAdminSupport()}
-  if(changed("reports")&&currentUser?.role==="admin"&&$("adminDialog").open&&!$("adminPanelReports").hidden)await loadAdminReports();
-  if(changed("users")&&currentUser?.role==="admin"&&$("adminDialog").open){if(currentUser.is_site_owner&&!$("adminPanelUsers").hidden)await loadAdminUsers();if(!$("adminPanelOverview").hidden)await loadAdminOverview()}
+  if(changed("support")&&currentUser&&$("supportDialog").open)await loadMySupport();
  }catch(err){console.warn("即時更新暫時失敗",err)}
  finally{livePollRunning=false}
 }
 function startLiveUpdates(){if(liveTimer)clearInterval(liveTimer);liveTimer=null;pollLiveState(true)}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)pollLiveState(false)});
 
-function refreshVisibleAdminPanel(){
- if(currentUser?.role!=="admin"||!$("adminDialog").open)return;
- const tab=document.querySelector(".adminTabButton[data-admin-tab].active")?.dataset.adminTab||"overview";
- const panel=$(`adminPanel${tab[0].toUpperCase()+tab.slice(1)}`);
- if(!panel||panel.hidden)return;
- const hasDraft=[...panel.querySelectorAll('textarea,input,select')].some(input=>{
-  if(input.closest('.adminFilters,.adminToolbar'))return false;
-  if(input.type==='checkbox')return input.checked!==input.defaultChecked;
-  if(input.tagName==='SELECT')return [...input.options].some(option=>option.selected!==option.defaultSelected);
-  return input.value!==input.defaultValue;
- });
- if(hasDraft||$("adminDialog").querySelector('dialog[open]')){
-  showAdminMessage('後台有新資料；目前編輯內容已保留。儲存後重新進入此分頁即可載入最新資料。');
-  return;
- }
- const loaders={overview:loadAdminOverview,users:loadAdminUsers,categories:loadAdminCategories,achievements:loadAdminAchievements,relations:loadAdminRelations,reports:loadAdminReports,guides:loadAdminGuides,announcements:loadAdminAnnouncements,notifications:loadAdminNotifications,redeem:loadRedeemAdmin,backups:loadAdminBackups,email:loadAdminEmailLogs,health:loadAdminHealth,security:loadSecurityAdmin,support:loadAdminSupport,logs:loadAdminLogs};
- if(tab==='sync'){if(isDirectSyncGame(syncAdminSelectedGame()))prepareAdminSyncPanel();return}
- void loaders[tab]?.();
+// The shared public event updates account/session UI only. Admin reads have their own scopes.
+window.addEventListener('milora:data-changed',()=>{void pollLiveState(false)});
+
+const adminLiveTopics={
+ overview:[["users","support","reports","redeem_codes","redeem_imports","announcements","health","backups","audit"],["catalog","categories","achievements","relations","stats","reports","sync"]],
+ categories:[[],["categories","catalog"]],achievements:[[],["achievements","categories","catalog"]],
+ relations:[[],["relations","achievements","catalog"]],guides:[[],["guides"]],sync:[[],["sync"]],
+ users:[["users"],[]],security:[["security","users"],[]],support:[["support","reports"],[]],
+ announcements:[["announcements"],[]],notifications:[["notifications","users"],[]],redeem:[["redeem_codes","redeem_imports"],[]],
+ health:[["health","email","support","reports","backups"],["catalog","categories","achievements","relations","stats","sync"]],
+ backups:[["backups"],[]],email:[["email"],[]]
+};
+let adminLiveViewEpoch=0,adminLiveSnapshot=null,adminLivePending=null,adminLiveNextRead=0,adminLiveEndpointRetry=0;
+let adminEntryRead=null;
+function adminActiveTab(){return document.querySelector(".adminTabButton[data-admin-tab].active")?.dataset.adminTab||"overview"}
+function adminViewIsOpen(){return !document.hidden&&currentUser?.role==="admin"&&$("adminDialog").open}
+function adminLiveGameScoped(tab){return ["categories","achievements","relations","guides","sync"].includes(tab)}
+function adminViewKey(){const tab=adminActiveTab();return adminLiveGameScoped(tab)?`${tab}:${currentAdminGame()}`:tab}
+function adminPanelLoader(tab){
+ return {overview:loadAdminOverview,users:loadAdminUsers,categories:loadAdminCategories,achievements:loadAdminAchievements,relations:loadAdminRelations,
+  guides:loadAdminGuides,announcements:loadAdminAnnouncements,notifications:loadAdminNotifications,redeem:loadRedeemAdmin,backups:loadAdminBackups,
+  email:loadAdminEmailLogs,health:loadAdminHealth,security:loadSecurityAdmin,support:loadAdminSupport,logs:loadAdminLogs}[tab];
 }
-window.addEventListener('milora:data-changed',()=>{void pollLiveState(false);refreshVisibleAdminPanel()});
+function adminLiveCanRender(tab){
+ if(tab==="support"||tab==="sync"||tab==="logs")return true;
+ if([...document.querySelectorAll("dialog[open]")].some(dialog=>dialog.id!=="adminDialog"))return false;
+ if(document.body.classList.contains("manualOrderDraggingBody"))return false;
+ if(tab==="categories"&&adminCategoryOrderSaving)return false;
+ if(tab==="redeem"&&(redeemGameOrderSaving||redeemServerOrderSaving))return false;
+ if(tab==="backups"&&adminBackupCheckName)return false;
+ const field=document.activeElement;
+ const panel=$(`adminPanel${tab[0].toUpperCase()+tab.slice(1)}`);
+ return !panel?.contains(field)||!field.matches("input,textarea,select,[contenteditable=true]");
+}
+function adminLiveDiff(tab,game,previous,next){
+ const [topics,gameTopics]=adminLiveTopics[tab]||[[],[]];
+ const changed=new Set(),games=new Set();
+ for(const topic of topics)if(next.revisions?.[topic]!==previous.revisions?.[topic])changed.add(topic);
+ for(const id of game?[game]:new Set([...Object.keys(previous.games||{}),...Object.keys(next.games||{})])){
+  for(const topic of gameTopics)if(next.games?.[id]?.[topic]!==previous.games?.[id]?.[topic]){changed.add(topic);games.add(id)}
+ }
+ return {changed,games};
+}
+function scheduleAdminEntryRead(tab){
+ const read=adminPanelLoader(tab);
+ if(!read)return;
+ const key=adminViewKey(),epoch=adminLiveViewEpoch;
+ const entry={key,epoch,promise:null};
+ adminEntryRead=entry;
+ const current=()=>adminLiveViewEpoch===epoch&&adminViewKey()===key&&$("adminDialog").open&&currentUser?.role==="admin";
+ entry.promise=Promise.resolve().then(()=>read({current})).then(result=>{
+  if(result===false&&current())throw new Error("資料暫時讀取失敗，將自動重試。");
+ }).catch(error=>{
+  if(adminLiveViewEpoch!==epoch||adminViewKey()!==key)return;
+  showAdminMessage(error.message,"error");
+  adminLivePending={key,changed:new Set(["initial"]),games:new Set(),failures:1,retryAt:Date.now()+2000};
+ }).finally(()=>{if(adminEntryRead===entry)adminEntryRead=null});
+}
+async function pollAdminLiveState(){
+ try{
+  if(!adminViewIsOpen())return;
+  const key=adminViewKey(),tab=adminActiveTab(),epoch=adminLiveViewEpoch;
+  const game=adminLiveGameScoped(tab)?currentAdminGame():"";
+  const current=()=>adminViewIsOpen()&&adminLiveViewEpoch===epoch&&adminViewKey()===key&&adminLiveCanRender(tab);
+  if(adminLivePending&&adminLivePending.key!==key)adminLivePending=null;
+  if(Date.now()>=adminLiveNextRead&&Date.now()>=adminLiveEndpointRetry){
+   try{
+    const next=await apiJson("/api/admin/live-state",{signal:AbortSignal.timeout(5000)});
+    if(!next.revisions||!next.games)throw new Error("後台即時更新回應格式錯誤");
+    if(!adminViewIsOpen()||adminLiveViewEpoch!==epoch||adminViewKey()!==key)return;
+    if(adminLiveSnapshot){
+     const {changed,games}=adminLiveDiff(tab,game,adminLiveSnapshot,next);
+     if(changed.size){
+      const pending=adminLivePending??={key,changed:new Set(),games:new Set(),failures:0,retryAt:0};
+      changed.forEach(topic=>pending.changed.add(topic));games.forEach(id=>pending.games.add(id));
+     }
+    }
+    adminLiveSnapshot=next;adminLiveNextRead=0;
+   }catch(error){
+    // A not-yet-restarted backend won't have this route. Retain manual reads and check again later.
+    if(error.status===404)adminLiveEndpointRetry=Date.now()+30000;
+    else adminLiveNextRead=Date.now()+4000;
+   }
+  }
+  const pending=adminLivePending;
+  if(!pending||pending.key!==key||!current()||adminEntryRead?.key===key||Date.now()<pending.retryAt)return;
+  try{
+   let updated;
+   if(tab==="sync"){
+    const reads=[];
+    document.dispatchEvent(new CustomEvent("admin-sync-revision",{detail:{game,waitUntil:result=>reads.push(result)}}));
+    updated=(await Promise.all(reads)).every(value=>value!==false);
+   }else updated=await adminPanelLoader(tab)?.({live:!pending.changed.has("initial"),current,changed:pending.changed,games:pending.games});
+   if(updated===false){
+    pending.failures++;pending.retryAt=Date.now()+Math.min(15000,1000*2**pending.failures);
+   }else if(adminLivePending===pending&&current())adminLivePending=null;
+  }catch{
+   pending.failures++;pending.retryAt=Date.now()+Math.min(15000,1000*2**pending.failures);
+  }
+ }finally{setTimeout(pollAdminLiveState,2000)}
+}
+setTimeout(pollAdminLiveState,0);
+
+let auditLiveRevision=null,auditRetryAt=0,auditFailures=0;
+async function pollAuditRevision(){
+ try{
+  if(!adminViewIsOpen()||$("adminPanelLogs").hidden||Date.now()<auditRetryAt)return;
+  const epoch=adminLiveViewEpoch,current=()=>adminViewIsOpen()&&!$("adminPanelLogs").hidden&&adminLiveViewEpoch===epoch;
+  const {revision}=await apiJson('/api/admin/audit-revision',{signal:AbortSignal.timeout(5000)});
+  if(typeof revision!=='string')return;
+  if(!current()||adminEntryRead?.key==="logs")return;
+  if(auditLiveRevision!==null&&auditLiveRevision!==revision&&(await loadAdminLogs({live:true,current}))===false)throw new Error("audit refresh deferred");
+  if(!current())return;
+  auditLiveRevision=revision;
+  auditFailures=0;auditRetryAt=0;
+ }catch{auditFailures++;auditRetryAt=Date.now()+Math.min(15000,1000*2**auditFailures)}
+ finally{setTimeout(pollAuditRevision,1500)}
+}
+setTimeout(pollAuditRevision,0);
 
 function showResetMessage(message,type=""){
  const el=$("resetMessage");
@@ -1884,7 +2012,13 @@ function syncSiteOwnerAdminAccess(){
  if($("accountMergeCard"))$("accountMergeCard").hidden=!owner;
 }
 function normalizeAdminTab(tab){if(tab==="reports")return "support";if(tab==="communications")return "announcements";return ADMIN_TAB_NAMES.includes(tab)?tab:"overview"}
+let capacityHealthLinkConsumed=false;
 function savedAdminTab(){
+ if(!capacityHealthLinkConsumed){
+  capacityHealthLinkConsumed=true;
+  try{if(new URLSearchParams(window.parent.location.search).get("admin_tab")==="health")return "health"}catch(_error){}
+  if(new URLSearchParams(location.search).get("admin_tab")==="health")return "health";
+ }
  const active=document.querySelector(".adminTabButton[data-admin-tab].active")?.dataset.adminTab;
  return normalizeAdminTab(localStorage.getItem(ADMIN_TAB_STORAGE_KEY)||active||"overview");
 }
@@ -1913,6 +2047,7 @@ function syncAdminNavigationMeta(tab){
 }
 function switchAdminTab(tab){
  const previousTab=document.querySelector(".adminTabButton[data-admin-tab].active")?.dataset.adminTab||"";
+ adminLiveViewEpoch++;adminLivePending=null;
  captureAdminUiState();
  tab=normalizeAdminTab(tab);
  if(tab==="users"&&!isSiteOwner())tab="overview";
@@ -1929,23 +2064,9 @@ function switchAdminTab(tab){
  syncAdminNavigationMeta(tab);
  setAdminNavigationOpen(false);
  if(tab!=="achievements")setAchievementMobileFiltersOpen(false);
- if(tab==="overview")loadAdminOverview();
- if(tab==="users")loadAdminUsers();
- if(tab==="categories")loadAdminCategories();
- if(tab==="achievements")loadAdminAchievements();
- if(tab==="relations")loadAdminRelations();
- if(tab==="reports")loadAdminReports();
- if(tab==="guides")loadAdminGuides();
  if(tab==="sync")prepareAdminSyncPanel();
- if(tab==="announcements")loadAdminAnnouncements();
- if(tab==="notifications")loadAdminNotifications();
- if(tab==="redeem")loadRedeemAdmin();
- if(tab==="backups")loadAdminBackups();
- if(tab==="email")loadAdminEmailLogs();
- if(tab==="health")loadAdminHealth();
- if(tab==="security")loadSecurityAdmin();
- if(tab==="support")loadAdminSupport();
- if(tab==="logs")loadAdminLogs();
+ else if(tab==="reports")loadAdminReports();
+ else scheduleAdminEntryRead(tab);
  setTimeout(restoreAdminUiState,80);setTimeout(restoreAdminUiState,500);
  document.dispatchEvent(new CustomEvent("admin-tab-changed",{detail:{from:previousTab,to:tab}}));
  return tab;
@@ -1964,10 +2085,15 @@ const mobileAdminTableObserver=new MutationObserver(()=>requestAnimationFrame(()
 mobileAdminTableObserver.observe($("adminDialog"),{subtree:true,childList:true});
 syncMobileAdminTableLabels();
 
-async function loadAdminOverview(){
+async function loadAdminOverview({live=false,current=()=>true,changed=null,games=null}={}){
  if(!currentUser||currentUser.role!=="admin")return;
  try{
-  const [legacy,result]=await Promise.all([apiJson("/api/admin/overview"),apiJson("/api/admin/dashboard/overview")]);
+  const all=!live||!changed||changed.has("initial");
+  const has=(...keys)=>all||keys.some(key=>changed.has(key));
+  const accountChanged=has("users");
+  const [legacy,result]=await Promise.all([accountChanged?apiJson("/api/admin/overview"):null,apiJson(live?"/api/admin/dashboard/overview?live=true":"/api/admin/dashboard/overview")]);
+  if(!current())return false;
+  if(legacy){
   const o=legacy.overview||{};
   $("adminMetricGrid").innerHTML=`
    <div class="adminMetric"><div class="label">帳號總數</div><div class="metricValue">${Number(o.total_users||0)}</div><div class="small">共用帳號系統</div></div>
@@ -1975,10 +2101,14 @@ async function loadAdminOverview(){
    <div class="adminMetric"><div class="label">有效工作階段</div><div class="metricValue">${Number(o.active_sessions||0)}</div><div class="small">所有遊戲共用登入</div></div>`;
   $("adminDatabaseInfo").textContent=`資料庫大小 ${formatBytes(o.database_size_bytes)}。帳號資料與登入階段由所有遊戲共用。`;
   $("adminSecurityInfo").textContent=`環境：${o.app_env||"—"}；寄信模式：${o.mail_delivery||"—"}；公開網址：${o.public_base_url||"—"}`;
+  }
+  if(has("health","backups")){
   const hs=result.health_summary||{};
   const healthClass=hs.status==="ok"?"ok":hs.status==="warning"?"warning":"error";
   $("dashboardHealthText").innerHTML=`<strong class="${healthClass}">${hs.status==="ok"?"正常":hs.status==="warning"?"警告":"異常"}</strong>｜${esc(hs.message||"尚無結果")}<br><span class="small">最近檢查：${esc(formatAdminDate(hs.checked_at))}</span>`;
-  $("dashboardGameGrid").innerHTML=(result.games||[]).map(game=>{
+  }
+  if(all||games?.size){
+  const dashboardGameMarkup=(result.games||[]).map(game=>{
    const source=game.source_policy?.primary||game.source_policy||{};
    const freshnessLabels={current:"正常",warning:"超過 7 日",stale:"超過 14 日",never:"尚無紀錄"};
    const sync=game.latest_sync||{},severity=game.pending_issue_severity||{};
@@ -1986,14 +2116,35 @@ async function loadAdminOverview(){
    const syncLabel=sync.status==="success"?(sync.rolled_back_at?"已復原":"成功"):sync.status==="failed"?"失敗":sync.status||"尚無紀錄";
    return `<article class="dashboardGameCard" data-game="${esc(game.id)}"><div class="dashboardGameSummary">${iconEndpoint?``:""}<span class="dashboardGameStatusDot" aria-hidden="true"></span><h3>${esc(game.name)}</h3><span class="dashboardGameAchievementCount">成就 ${Number(game.achievement_count||0).toLocaleString("zh-TW")}</span><button class="dashboardGameExpand" type="button" aria-expanded="false" aria-label="展開 ${esc(game.name)} 詳細資料"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></button></div><div class="dashboardGameDetails"><div class="dashboardGameStats"><span>成就 <b>${Number(game.achievement_count||0)}</b></span><span>隱藏 <b>${Number(game.hidden_count||0)}</b></span><span>分類 <b>${Number(game.category_count||0)}</b></span><span>關聯 <b>${Number(game.relation_count||0)}</b></span><span>進度 <b>${Number(game.progress_count||0)}</b></span><span>待處理 <b>${Number(game.pending_issue_count||0)}</b></span></div><p class="small">來源：${esc(source.name||source.label||source.source_id||"未設定")}｜模式 ${esc(source.mode||"—")}｜用途 ${esc(source.purpose||"—")}</p><div class="dashboardSourceLine"><span>來源狀態</span><span class="dashboardSourceState ${esc(game.source_freshness||"never")}">${esc(freshnessLabels[game.source_freshness]||"尚無紀錄")}｜${esc(formatAdminDate(game.source_last_activity_at))}</span></div><div class="dashboardSourceLine"><span>最近同步</span><span>${esc(syncLabel)}｜${esc(formatAdminDate(sync.created_at))}</span></div><div class="dashboardSourceLine"><span>問題等級</span><span>嚴重 ${Number(severity.error||severity.critical||0)}｜警告 ${Number(severity.warning||0)}</span></div><div class="adminSystemActions"><button class="secondary dashboardGameManage" data-game="${esc(game.id)}" data-target="achievements">成就管理</button><button class="secondary dashboardGameManage" data-game="${esc(game.id)}" data-target="governance">資料治理</button><button class="secondary dashboardGameManage" data-game="${esc(game.id)}" data-target="sync">同步</button></div></div></article>`
   }).join("")||'<div class="adminEmpty">尚無遊戲資料。</div>';
+  const grid=$("dashboardGameGrid");
+  if(all||!grid.querySelector(".dashboardGameCard"))grid.innerHTML=dashboardGameMarkup;
+  else{
+   const cards=document.createElement("template");cards.innerHTML=dashboardGameMarkup;
+   for(const newCard of cards.content.querySelectorAll(".dashboardGameCard")){
+    if(!games.has(newCard.dataset.game))continue;
+    const oldCard=[...grid.children].find(card=>card.dataset.game===newCard.dataset.game);
+    if(oldCard?.classList.contains("mobileExpanded")){
+     newCard.classList.add("mobileExpanded");
+     const button=newCard.querySelector(".dashboardGameExpand");
+     button.setAttribute("aria-expanded","true");button.setAttribute("aria-label",`收合 ${newCard.querySelector("h3").textContent} 詳細資料`);
+    }
+    if(oldCard)oldCard.replaceWith(newCard);else grid.append(newCard);
+   }
+  }
+  }
+  if(has("redeem_codes","redeem_imports")){
   const redeem=result.redeem||{};
-  const redeemMetrics=[["全部",redeem.total],["開放中",redeem.open],["即將到期",redeem.expiring],["已過期",redeem.expired],["缺少來源",redeem.missing_source],["缺少獎勵",redeem.missing_reward],["缺少連結",redeem.missing_url],["缺少結束日期",redeem.missing_end],["待執行匯入",redeem.pending_import_batches]];
+  const redeemMetrics=[["全部",redeem.total],["開放中",redeem.open],["即將到期",redeem.expiring],["已過期",redeem.expired],["缺少獎勵",redeem.missing_reward],["待執行匯入",redeem.pending_import_batches]];
+  $("dashboardRedeemGrid").dataset.missingSource=String(Number(redeem.missing_source||0));
   $("dashboardRedeemGrid").innerHTML=redeemMetrics.map(([label,value],index)=>`<div class="dashboardRedeemMetric ${index>=2&&Number(value||0)>0?"warning":""}"><span>${esc(label)}</span><strong>${Number(value||0)}</strong></div>`).join("");
+  }
+  if(has("support","reports","redeem_codes","redeem_imports","announcements","sync","health")){
   const work=result.work||{};
   $("dashboardWorkGrid").innerHTML=`<button type="button" class="dashboardWorkCard" id="overviewOpenSupportBtn"><span>待處理回報</span><strong>${Number(work.pending_feedback??work.pending_tickets??0)}</strong></button><div class="dashboardWorkCard"><span>待確認資料問題</span><strong>${Number(work.pending_issues||0)}</strong></div><div class="dashboardWorkCard"><span>同步預覽</span><strong>${Number(work.pending_sync_previews||0)}</strong></div><div class="dashboardWorkCard"><span>兌換碼匯入預覽</span><strong>${Number(work.pending_redeem_imports||0)}</strong></div><div class="dashboardWorkCard"><span>有效公告</span><strong>${Number(work.active_announcements||0)}</strong></div>`;
   $("overviewOpenSupportBtn").onclick=()=>switchAdminTab("support");
-  $("dashboardRecentLogs").innerHTML=(result.recent_logs||[]).length?(result.recent_logs||[]).map(log=>`<article class="listItem"><strong>${esc(log.summary||adminActionLabel(log.action))}</strong><div class="small">${esc(log.actor_email_snapshot||"系統")}｜${esc(adminLogGameName(log.game_id)||"全站")}｜${esc(formatAdminDate(log.created_at))}｜${esc(log.status||"success")}</div></article>`).join(""):'<div class="adminEmpty">目前沒有重要操作紀錄。</div>';
- }catch(err){showAdminMessage(err.message,"error")}
+  }
+  if(has("audit"))$("dashboardRecentLogs").innerHTML=(result.recent_logs||[]).length?(result.recent_logs||[]).map(log=>`<article class="listItem"><strong>${esc(log.summary||adminActionLabel(log.action))}</strong><div class="small">${esc(log.actor_email_snapshot||"系統")}｜${esc(adminLogGameName(log.game_id)||"全站")}｜${esc(formatAdminDate(log.created_at))}｜${esc(log.status||"success")}</div></article>`).join(""):'<div class="adminEmpty">目前沒有重要操作紀錄。</div>';
+ }catch(err){if(live)throw err;if(current())showAdminMessage(err.message,"error");return false}
 }
 
 function countOfficialPayload(value){
@@ -2228,19 +2379,25 @@ function renderAdminUsers(){
  }).join("");
 }
 
-async function loadAdminUsers(){
+async function loadAdminUsers({live=false,current=()=>true}={}){
  if(!isSiteOwner())return;
  $("refreshAdminBtn").disabled=true;
- showAdminMessage("");
- $("adminUsersBody").innerHTML='<tr><td colspan="10" class="adminEmpty">正在載入……</td></tr>';
+ if(!live){
+  showAdminMessage("");
+  $("adminUsersBody").innerHTML='<tr><td colspan="10" class="adminEmpty">正在載入……</td></tr>';
+ }
  try{
   const result=await apiJson("/api/admin/users");
+  if(!current()||!isSiteOwner())return false;
   adminUsers=result.users||[];
   adminUserGames=result.games||[];
   renderAdminUsers();
  }catch(err){
+  if(live)throw err;
+  if(!current())return false;
   $("adminUsersBody").innerHTML='<tr><td colspan="10" class="adminEmpty">載入失敗。</td></tr>';
   showAdminMessage(err.message,"error");
+  return false;
  }finally{$("refreshAdminBtn").disabled=false}
 }
 
@@ -2359,10 +2516,10 @@ function installManualOrderDrag(container,onReordered){
  })
 }
 let adminCategoryOrderSaving=false;
-const adminContentLanguageNames={'zh-Hant':'繁體中文','zh-Hans':'簡體中文',en:'English',ja:'日本語'};
+const adminContentLanguageNames={'zh-Hant':'繁體中文','zh-Hans':'簡體中文',en:'English',ja:'日本語',ko:'한국어'};
 function adminContentLanguageMarkup(item,fields=['name','condition','category']){
  const translations={};
- for(const language of ['zh-Hans','en','ja']){const values=item.localizations?.[language];if(values&&fields.some(field=>typeof values[field]==='string'&&values[field].trim()))translations[language]=values}
+ for(const language of Object.keys(adminContentLanguageNames).filter(code=>code!=='zh-Hant')){const values=item.localizations?.[language];if(values&&fields.some(field=>typeof values[field]==='string'&&values[field].trim()))translations[language]=values}
  const languages=['zh-Hant',...Object.keys(translations)];
  return '<div class="adminContentLanguages">'+('<label>語言 <select class="adminContentLanguageSelect" aria-label="查看資料語言" '+(languages.length===1?'disabled':'')+'>'+languages.map(language=>'<option value="'+language+'">'+esc(adminContentLanguageNames[language])+'</option>').join('')+'</select></label>'+(languages.length===1?'<span class="small adminContentLanguageEmpty">尚無其他語言資料</span>':''))+fields.map(field=>{const tag=field==='name'?'strong':'p';return '<'+tag+' data-content-field="'+field+'" data-original="'+esc(item[field]||'')+'" data-translations="'+esc(JSON.stringify(Object.fromEntries(Object.entries(translations).filter(([,values])=>typeof values[field]==='string'&&values[field].trim()).map(([language,values])=>[language,values[field]]))))+'">'+esc(item[field]||'')+'</'+tag+'>'}).join('')+'</div>';
 }
@@ -2376,7 +2533,8 @@ function mountAdminEditorLanguage(formId,item,fields=['name','condition']){
  for(const node of [...form.children].filter(node=>node!==section))section.editorBase.set(node,{hidden:node.hidden});
  for(const node of form.querySelectorAll('input,select,textarea'))if(!section.contains(node))section.editorBase.set(node,{...(section.editorBase.get(node)||{}),disabled:node.disabled});
  const submit=form.querySelector('button[type="submit"]');if(submit)section.editorBase.set(submit,{...(section.editorBase.get(submit)||{}),text:submit.textContent});
- section.hidden=!item;section.innerHTML=item?'<h4>語言編輯</h4><label>語言 <select class="adminEditorLanguageSelect" aria-label="編輯語言">'+Object.entries(adminContentLanguageNames).map(([code,label])=>'<option value="'+code+'">'+esc(label)+'</option>').join('')+'</select></label><div class="adminTranslatedFields"></div><div class="authMessage adminLanguageSaveMessage"></div>':'';
+ section.editorLanguageNames=adminContentLanguageNames;
+ section.hidden=!item;section.innerHTML=item?'<h4>語言編輯</h4><label>語言 <select class="adminEditorLanguageSelect" aria-label="編輯語言">'+Object.entries(section.editorLanguageNames).map(([code,label])=>'<option value="'+code+'">'+esc(label)+'</option>').join('')+'</select></label><div class="adminTranslatedFields"></div><div class="authMessage adminLanguageSaveMessage"></div>':'';
  if(!item)return;
  section.querySelector('select').onchange=()=>switchAdminEditorLanguage(section);
  renderAdminTranslatedFields(section);
@@ -2385,7 +2543,7 @@ function captureAdminTranslatedDraft(section){if(section.editorLanguage==='zh-Ha
 function switchAdminEditorLanguage(section){captureAdminTranslatedDraft(section);section.editorLanguage=section.querySelector('select').value;renderAdminTranslatedFields(section)}
 function renderAdminTranslatedFields(section){
  const translated=section.editorLanguage!=='zh-Hant',form=section.closest('form'),language=section.editorLanguage;
- for(const [node,state] of section.editorBase){if(state.hidden!==undefined)node.hidden=translated&&!node.classList.contains('adminFormActions')&&!node.querySelector('button[type="submit"]')?true:state.hidden;if(state.disabled!==undefined)node.disabled=translated?true:state.disabled;if(state.text!==undefined)node.textContent=translated?'儲存'+adminContentLanguageNames[language]+'翻譯':state.text}
+ for(const [node,state] of section.editorBase){if(state.hidden!==undefined)node.hidden=translated&&!node.classList.contains('adminFormActions')&&!node.querySelector('button[type="submit"]')?true:state.hidden;if(state.disabled!==undefined)node.disabled=translated?true:state.disabled;if(state.text!==undefined)node.textContent=translated?'儲存'+section.editorLanguageNames[language]+'翻譯':state.text}
  const values=section.editorDrafts[language]||{};
  section.querySelector('.adminTranslatedFields').innerHTML=translated?section.editorFields.map(field=>{const label=field==='name'?'名稱':'達成條件',max=field==='condition'?5000:form.id==='redeemGameForm'?120:form.id==='adminCategoryEditorForm'?200:300;return '<label>'+label+(field==='condition'?'<textarea rows="4"':'<input type="text"')+' data-translation-field="'+field+'" maxlength="'+max+'"'+(field==='condition'?'>'+esc(values[field]||'')+'</textarea>':' value="'+esc(values[field]||'')+'">')+'</label>'}).join('')+'<p class="small">人工翻譯分開保存，不會被官方同步覆蓋；欄位留空並儲存可移除人工覆寫。</p><button type="button" class="primary saveAdminLanguageBtn">儲存此語言</button>':'<p class="small">繁體中文使用下方原有欄位及儲存按鈕。</p>';
  section.querySelector('.saveAdminLanguageBtn')?.addEventListener('click',()=>saveAdminEditorLanguage(section));section.querySelector('.adminLanguageSaveMessage').textContent='';
@@ -2409,11 +2567,21 @@ function renderAdminCategories(){
  syncMobileAdminTableLabels($("adminPanelCategories"));
  if(rows.length>1&&!adminCategoryOrderSaving)installManualOrderDrag($("adminCategoriesBody"),persistAdminCategoryOrder)
 }
-async function loadAdminCategories(){
+async function loadAdminCategories({live=false,current=()=>true}={}){
  const gameId=syncAdminSelectedGame();
- $("adminCategorySummary").textContent=`${adminSelectedGameName(gameId)}｜正在載入分類資料……`;
- $("adminCategoriesBody").innerHTML='<tr><td colspan="5" class="adminEmpty">正在載入……</td></tr>';
- try{const result=await apiJson(`/api/games/${encodeURIComponent(gameId)}/admin/achievement-categories`,{cache:"no-store"});if(currentAdminGame()!==gameId)return;adminCategoryRows=result.categories||[];renderAdminCategories()}catch(error){$("adminCategoriesBody").innerHTML=`<tr><td colspan="5" class="adminEmpty error">${esc(error.message)}</td></tr>`}
+ if(!live){
+  $("adminCategorySummary").textContent=`${adminSelectedGameName(gameId)}｜正在載入分類資料……`;
+  $("adminCategoriesBody").innerHTML='<tr><td colspan="5" class="adminEmpty">正在載入……</td></tr>';
+ }
+ try{
+  const result=await apiJson(`/api/games/${encodeURIComponent(gameId)}/admin/achievement-categories`,{cache:"no-store"});
+  if(!current()||currentAdminGame()!==gameId)return false;
+  adminCategoryRows=result.categories||[];renderAdminCategories();
+ }catch(error){
+  if(live)throw error;
+  if(current()&&currentAdminGame()===gameId)$("adminCategoriesBody").innerHTML=`<tr><td colspan="5" class="adminEmpty error">${esc(error.message)}</td></tr>`;
+  return false;
+ }
 }
 function openAdminCategoryEditor(category=null){
  $("adminCategoryEditorId").value=category?.id||"";
@@ -2463,14 +2631,14 @@ function applyAdminGameCustomizations(items){
  for(const item of map.values()){const base=localizationBases.get(item.id);if(!base)continue;item.localizations=Object.fromEntries(Object.entries(base.localizations||{}).map(([language,values])=>[language,{...Object.fromEntries(Object.entries(values).filter(([field])=>item[field]===base[field])),...(base.manualLocalizations?.[language]||{})}]));}
  return [...map.values()].sort((a,b)=>adminAchievementSortForGame(currentAdminGame(),a,b));
 }
-async function loadAdminGameCatalog(gameId=currentAdminGame()){
+async function loadAdminGameCatalog(gameId=currentAdminGame(),current=()=>true){
  const targetGame=normalizeAdminGame(gameId),requestToken=++adminCatalogLoadToken;
  let nextBaseData=[],nextOverrides=[],nextDeleted=[];
  let management;
  try{management=await apiJson(`/api/games/${encodeURIComponent(targetGame)}/admin/achievement-management`,{cache:"no-store"})}
  catch(err){throw new Error(`${adminSelectedGameName(targetGame)}成就管理載入失敗：${err.message}。請確認後端已重新啟動。`)}
  nextBaseData=management.catalog||[];nextOverrides=management.overrides||[];nextDeleted=management.permanently_deleted||[];
- if(requestToken!==adminCatalogLoadToken||currentAdminGame()!==targetGame)return false;
+ if(requestToken!==adminCatalogLoadToken||currentAdminGame()!==targetGame||!current())return false;
  adminCategoryRows=management.categories||[];adminGameBaseData=[...nextBaseData].sort((a,b)=>adminAchievementSortForGame(targetGame,a,b));adminGameOverrides=nextOverrides;adminGameDeleted=nextDeleted;
  adminGameData=applyAdminGameCustomizations(adminGameBaseData);adminCatalogLoadedGame=targetGame;return true;
 }
@@ -2517,7 +2685,23 @@ function filteredAdminAchievements(){
  }
  return rows;
 }
-async function loadAdminAchievements(){const targetGame=syncAdminSelectedGame(),restored=restoreAdminAchievementState(targetGame);if(!restored)adminAchievementPage=1;const gameName=adminSelectedGameName(targetGame);$("adminAchievementSummary").innerHTML=`<div class="achievementSummaryLoading">${gameName}｜正在載入成就管理資料……</div>`;$("adminAchievementsBody").innerHTML=`<tr><td colspan="4" class="adminEmpty">正在載入 ${gameName} 成就……</td></tr>`;try{const loaded=await loadAdminGameCatalog(targetGame);if(loaded)renderAdminAchievements(targetGame)}catch(err){if(currentAdminGame()===targetGame){$("adminAchievementSummary").innerHTML=`<div class="achievementSummaryLoading error">${gameName}｜載入失敗</div>`;$("adminAchievementsBody").innerHTML=`<tr><td colspan="4" class="adminEmpty error">${esc(err.message)}</td></tr>`}}}
+async function loadAdminAchievements({live=false,current=()=>true}={}){
+ const targetGame=syncAdminSelectedGame(),gameName=adminSelectedGameName(targetGame);
+ if(!live){
+  if(!restoreAdminAchievementState(targetGame))adminAchievementPage=1;
+  $("adminAchievementSummary").innerHTML=`<div class="achievementSummaryLoading">${gameName}｜正在載入成就管理資料……</div>`;
+  $("adminAchievementsBody").innerHTML=`<tr><td colspan="4" class="adminEmpty">正在載入 ${gameName} 成就……</td></tr>`;
+ }
+ try{if(await loadAdminGameCatalog(targetGame,current))renderAdminAchievements(targetGame);else return false}
+ catch(err){
+  if(live)throw err;
+  if(current()&&currentAdminGame()===targetGame){
+   $("adminAchievementSummary").innerHTML=`<div class="achievementSummaryLoading error">${gameName}｜載入失敗</div>`;
+   $("adminAchievementsBody").innerHTML=`<tr><td colspan="4" class="adminEmpty error">${esc(err.message)}</td></tr>`;
+  }
+  return false;
+ }
+}
 function renderAdminAchievements(gameId=currentAdminGame()){
  const targetGame=normalizeAdminGame(gameId),gameName=adminSelectedGameName(targetGame),scrollTop=document.scrollingElement?.scrollTop||0;
  if(adminCatalogLoadedGame!==targetGame){$("adminAchievementSummary").innerHTML=`<div class="achievementSummaryLoading">${gameName}｜正在切換資料……</div>`;$("adminAchievementsBody").innerHTML=`<tr><td colspan="4" class="adminEmpty">正在載入 ${gameName} 成就……</td></tr>`;return}
@@ -2746,7 +2930,16 @@ $("governanceHistory").onclick=async e=>{if(e.target.closest('.governanceHistory
 $("governanceIssueList").onclick=e=>{const detail=e.target.closest('.governanceDetailBtn');if(detail){const card=detail.closest('.governanceIssue');toggleGovernanceDetail(card.dataset.issueId,card);return}if(e.target.closest('.governanceExportInline'))exportGovernanceReport();if(e.target.closest('.governanceRescanInline'))runGovernanceScan()};
 $("governanceSummary").onclick=e=>{if(e.target.closest('.governanceExportInline'))exportGovernanceReport();if(e.target.closest('.governanceRescanInline'))runGovernanceScan()};$("governancePagerTop").onclick=handleGovernancePagerClick;$("governancePagerBottom").onclick=handleGovernancePagerClick;
 for(const id of ["governancePagerTop","governancePagerBottom"])$(id).onchange=e=>{if(!e.target.matches('.governancePageJump'))return;governanceState.page=Number(e.target.value);persistGovernanceUiState();loadGovernanceIssuePage()};
-function exportGovernanceReport(){downloadJson({game_id:currentAdminGame(),game_name:adminSelectedGameName(),scan:governanceState.scan,page:{number:governanceState.page,size:governanceState.pageSize,total:governanceState.total},issues:governanceState.issues,selected_actions:[...governanceState.actions.values()],plan:governanceState.plan,batches:governanceState.batches},`achievement-governance-${currentAdminGame()}-${new Date().toISOString().slice(0,10)}.json`)}
+function exportGovernanceReport(){
+ const game=currentAdminGame(),scan=governanceState.scan,record=Boolean(scan?.id);
+ try{
+  downloadJson({game_id:currentAdminGame(),game_name:adminSelectedGameName(),scan:governanceState.scan,page:{number:governanceState.page,size:governanceState.pageSize,total:governanceState.total},issues:governanceState.issues,selected_actions:[...governanceState.actions.values()],plan:governanceState.plan,batches:governanceState.batches},`achievement-governance-${currentAdminGame()}-${new Date().toISOString().slice(0,10)}.json`)
+  if(record)reportAdminIntent("export_governance_report",scan.id,game);
+ }catch(error){
+  if(record)reportAdminIntent("export_governance_report",scan.id,game,false);
+  throw error;
+ }
+}
 let governanceSearchTimer=null;function scheduleGovernanceReload(){persistGovernanceUiState();clearTimeout(governanceSearchTimer);governanceSearchTimer=setTimeout(()=>loadGovernanceIssuePage({resetPage:true}),280)};governanceBodyElement()?.addEventListener("scroll",()=>{if(governanceState?.view==="issues")persistGovernanceUiState()},{passive:true})
 $("closeGovernanceBtn").onclick=()=>{if(governanceState.view==="history"&&history.state?.achievementGovernance)history.back();$("governanceDialog").close()};$("governanceDialog").addEventListener("close",()=>{setGovernanceFiltersOpen(false);setGovernanceFocusMode(false)});$("governanceBackBtn").onclick=governanceNavigateBack;$("governanceFilterToggle").onclick=()=>setGovernanceFiltersOpen(!$("governanceToolbar").classList.contains("filtersOpen"));$("governanceScanBtn").onclick=runGovernanceScan;$("governanceSeverityFilter").onchange=()=>{persistGovernanceUiState();loadGovernanceIssuePage({resetPage:true})};$("governanceStateFilter").onchange=()=>{persistGovernanceUiState();loadGovernanceIssuePage({resetPage:true})};$("governanceKindFilter").onchange=()=>{persistGovernanceUiState();loadGovernanceIssuePage({resetPage:true})};$("governancePageSize").onchange=()=>{governanceState.pageSize=Number($("governancePageSize").value||25);persistGovernanceUiState();loadGovernanceIssuePage({resetPage:true})};$("governanceSearch").oninput=scheduleGovernanceReload;$("governanceClearActionsBtn").onclick=()=>{governanceState.actions.clear();renderGovernanceIssues()};$("governancePreviewBtn").onclick=createGovernancePreview;$("governanceExecuteBtn").onclick=executeGovernancePlan;$("governanceHistoryBtn").onclick=()=>loadGovernanceHistory({pushHistory:true});$("governanceExportBtn").onclick=exportGovernanceReport;
 async function runCatalogValidation(items=adminGameData){const result=await apiJson(adminGameApi("/api/admin/catalog/validate","/admin/catalog/validate"),{method:"POST",body:JSON.stringify({items})});$("validationSummary").textContent=`${adminSelectedGameName()}｜共 ${effectiveAchievementCount(items)} 項；錯誤 ${result.errors}；警告 ${result.warnings}。`;$("validationList").innerHTML=(result.issues||[]).length?result.issues.slice(0,1000).map(i=>`<article class="listItem"><strong class="${i.level==="error"?"issueError":"issueWarning"}">${i.level==="error"?"錯誤":"警告"}</strong>｜第 ${i.index} 筆 ${i.achievement_id?`｜${esc(i.achievement_id)}`:""}<p>${esc(i.message)}</p></article>`).join(""):'<div class="adminEmpty">沒有發現異常。</div>';$("validationDialog").showModal();return result}
@@ -2754,7 +2947,7 @@ $("validateCatalogBtn").onclick=()=>openGovernanceCenter();
 function relationTypeLabel(type){return type==="stage"?"階段型":"互斥型"}
 function filteredRelationGroups(){const keyword=$("relationSearch").value.trim().toLowerCase(),type=$("relationTypeFilter").value;return adminRelationGroups.filter(group=>{if(type&&group.relation_type!==type)return false;const text=`${group.group_id} ${group.name||""} ${(group.members||[]).map(member=>`${member.achievement_id} ${member.name}`).join(" ")}`.toLowerCase();return !keyword||text.includes(keyword)})}
 function renderAdminRelations(){const rows=filteredRelationGroups();const stage=adminRelationGroups.filter(g=>g.relation_type==="stage").length,exclusive=adminRelationGroups.filter(g=>g.relation_type==="exclusive").length;$("relationSummary").textContent=`${adminSelectedGameName()}｜階段群組 ${stage} 組｜互斥群組 ${exclusive} 組｜共 ${adminRelationGroups.reduce((sum,g)=>sum+(g.members||[]).length,0)} 個關聯成就。`;$("relationGroupList").innerHTML=rows.length?rows.map(group=>`<article class="relationGroupCard"><div class="relationGroupHead"><div><h3>${esc(group.name||group.group_id)} <span class="statusBadge ${group.relation_type==='stage'?'pending':'ok'}">${relationTypeLabel(group.relation_type)}</span></h3><div class="small">${esc(group.group_id)}${group.basis?`｜${esc(group.basis)}`:""}</div></div><div class="adminActions"><button class="secondary editRelationBtn" data-type="${esc(group.relation_type)}" data-id="${esc(group.group_id)}">編輯</button><button class="dangerBtn deleteRelationBtn" data-type="${esc(group.relation_type)}" data-id="${esc(group.group_id)}">刪除</button></div></div><div class="relationMembers">${(group.members||[]).map((member,index)=>`<div class="relationMember"><span class="statusBadge ${group.relation_type==='stage'?'pending':'ok'}">${group.relation_type==='stage'?`階段 ${index+1}`:'互斥'}</span><div class="relationMemberInfo"><strong>${esc(member.name)}</strong><small>${esc(member.achievement_id)}｜${esc(member.category||'未分類')}</small></div></div>`).join("")}</div></article>`).join(""):'<div class="adminEmpty">沒有符合條件的關聯群組。</div>'}
-async function loadAdminRelations(){const gameId=syncAdminSelectedGame();$("relationSummary").textContent=`${adminSelectedGameName(gameId)}｜正在載入關聯資料……`;try{const result=await apiJson(`/api/games/${encodeURIComponent(gameId)}/admin/relation-groups/manage`);adminRelationGroups=result.groups||[];adminRelationCatalog=result.catalog||[];renderAdminRelations();if((result.issues||[]).length)showAdminMessage(`關聯資料有 ${result.issues.length} 項問題，請按「驗證關聯資料」查看。`,"error")}catch(err){$("relationGroupList").innerHTML=`<div class="adminEmpty error">${esc(err.message)}</div>`}}
+async function loadAdminRelations({live=false,current=()=>true}={}){const gameId=syncAdminSelectedGame();if(!live)$("relationSummary").textContent=`${adminSelectedGameName(gameId)}｜正在載入關聯資料……`;try{const result=await apiJson(`/api/games/${encodeURIComponent(gameId)}/admin/relation-groups/manage`);if(!current()||currentAdminGame()!==gameId)return false;adminRelationGroups=result.groups||[];adminRelationCatalog=result.catalog||[];renderAdminRelations();if(!live&&(result.issues||[]).length)showAdminMessage(`關聯資料有 ${result.issues.length} 項問題，請按「驗證關聯資料」查看。`,"error")}catch(err){if(live)throw err;if(current()&&currentAdminGame()===gameId)$("relationGroupList").innerHTML=`<div class="adminEmpty error">${esc(err.message)}</div>`;return false}}
 function renderRelationCatalog(){const keyword=$("relationCatalogSearch").value.trim().toLowerCase(),selected=new Set(editingRelationMembers);const rows=adminRelationCatalog.filter(row=>!selected.has(String(row.achievement_id))&&(!keyword||`${row.achievement_id} ${row.name} ${row.category}`.toLowerCase().includes(keyword))).slice(0,200);$("relationCatalogList").innerHTML=rows.length?rows.map(row=>`<div class="relationCatalogItem"><div class="relationMemberInfo"><strong>${esc(row.name)}</strong><small>${esc(row.achievement_id)}｜${esc(row.category||'未分類')}</small></div><button class="secondary addRelationMemberBtn" data-id="${esc(row.achievement_id)}" type="button">加入</button></div>`).join(""):'<div class="adminEmpty">沒有可加入的成就。</div>';renderRelationSelected()}
 function renderRelationSelected(){const byId=new Map(adminRelationCatalog.map(row=>[String(row.achievement_id),row]));$("relationSelectedList").innerHTML=editingRelationMembers.length?editingRelationMembers.map((id,index)=>{const row=byId.get(String(id))||{name:id,category:""};return `<div class="relationSelectedItem"><span class="statusBadge pending">${index+1}</span><div class="relationMemberInfo"><strong>${esc(row.name)}</strong><small>${esc(id)}｜${esc(row.category||'未分類')}</small></div><div class="orderButtons"><button class="secondary moveRelationMemberBtn" data-index="${index}" data-dir="-1" type="button" ${index===0?'disabled':''}>↑</button><button class="secondary moveRelationMemberBtn" data-index="${index}" data-dir="1" type="button" ${index===editingRelationMembers.length-1?'disabled':''}>↓</button><button class="dangerBtn removeRelationMemberBtn" data-index="${index}" type="button">移除</button></div></div>`}).join(""):'<div class="adminEmpty">尚未選擇成就。</div>'}
 function openRelationEditor(group=null){$("relationEditorTitle").textContent=group?"編輯關聯群組":"新增關聯群組";$("relationEditorDialog").dataset.originalId=group?.group_id||"";$("relationEditorType").value=group?.relation_type||"stage";$("relationEditorType").disabled=Boolean(group);$("relationEditorId").value=group?.group_id||`${currentAdminGame()}-${group?.relation_type||'stage'}-${Date.now()}`;$("relationEditorId").readOnly=Boolean(group);$("relationEditorName").value=group?.name||"";$("relationEditorBasis").value=group?.basis||"";$("relationCatalogSearch").value="";editingRelationMembers=(group?.members||[]).map(member=>String(member.achievement_id));$("relationEditorMessage").textContent="";renderRelationCatalog();$("relationEditorDialog").showModal()}
@@ -2811,12 +3004,12 @@ async function loadRelationHistory(){try{const result=await apiJson(`/api/games/
 $("addRelationBtn").onclick=()=>openRelationEditor();$("closeRelationEditorBtn").onclick=()=>$("relationEditorDialog").close();$("relationSearch").oninput=renderAdminRelations;$("relationTypeFilter").onchange=renderAdminRelations;$("relationCatalogSearch").oninput=renderRelationCatalog;$("relationCatalogList").onclick=e=>{const button=e.target.closest(".addRelationMemberBtn");if(!button)return;editingRelationMembers.push(button.dataset.id);renderRelationCatalog()};$("relationSelectedList").onclick=e=>{const remove=e.target.closest(".removeRelationMemberBtn"),move=e.target.closest(".moveRelationMemberBtn");if(remove){editingRelationMembers.splice(Number(remove.dataset.index),1);return renderRelationCatalog()}if(move){const index=Number(move.dataset.index),next=index+Number(move.dataset.dir);if(next<0||next>=editingRelationMembers.length)return;[editingRelationMembers[index],editingRelationMembers[next]]=[editingRelationMembers[next],editingRelationMembers[index]];renderRelationSelected()}};$("relationGroupList").onclick=async e=>{const edit=e.target.closest(".editRelationBtn"),del=e.target.closest(".deleteRelationBtn");if(edit){const group=adminRelationGroups.find(g=>g.group_id===edit.dataset.id&&g.relation_type===edit.dataset.type);return openRelationEditor(group)}if(del){if(!confirm(`確定刪除關聯群組「${del.dataset.id}」嗎？`))return;const result=await apiJson(`/api/games/${encodeURIComponent(currentAdminGame())}/admin/relation-groups/${encodeURIComponent(del.dataset.type)}/${encodeURIComponent(del.dataset.id)}`,{method:"DELETE",body:"{}"});showAdminMessage(`關聯群組已刪除；備份：${result.backup}`,"ok");await loadAdminRelations()}};$("relationEditorForm").onsubmit=async e=>{e.preventDefault();if(editingRelationMembers.length<2)return $("relationEditorMessage").textContent="至少需要 2 個成就。";const type=$("relationEditorType").value,id=$("relationEditorId").value.trim(),button=e.submitter;button.disabled=true;try{const result=await apiJson(`/api/games/${encodeURIComponent(currentAdminGame())}/admin/relation-groups/${encodeURIComponent(type)}/${encodeURIComponent(id)}`,{method:"PUT",body:JSON.stringify({relation_type:type,group_id:id,achievement_ids:editingRelationMembers,name:$("relationEditorName").value,basis:$("relationEditorBasis").value})});$("relationEditorDialog").close();showAdminMessage(`關聯群組已儲存；備份：${result.backup}`,"ok");await loadAdminRelations()}catch(err){$("relationEditorMessage").className="authMessage error";$("relationEditorMessage").textContent=typeof err.message==='string'?err.message:JSON.stringify(err.message)}finally{button.disabled=false}};$("validateRelationsBtn").onclick=runRelationValidation;$("closeRelationValidationBtn").onclick=()=>$("relationValidationDialog").close();$("rerunRelationValidationBtn").onclick=runRelationValidation;$("relationValidationSectionFilter").onchange=renderRelationValidation;$("relationValidationSeverityFilter").onchange=renderRelationValidation;$("relationValidationSearch").oninput=renderRelationValidation;$("relationValidationList").onclick=e=>{const contextButton=e.target.closest(".toggleRelationContextBtn");if(contextButton)return toggleRelationIssueContext(contextButton);const button=e.target.closest(".setRelationIssueActionBtn");if(!button)return;const card=button.closest("[data-relation-issue]"),issue=(relationValidationState.result?.issues||[]).find(row=>row.id===card.dataset.relationIssue),action=card.querySelector(".relationIssueAction").value,parameters=relationActionParameters(issue,action);if(parameters===null)return;relationValidationState.actions.set(issue.id,{action,parameters});renderRelationValidation()};$("clearRelationActionsBtn").onclick=()=>{relationValidationState.actions.clear();$("relationValidationPlan").hidden=true;$("executeRelationActionsBtn").hidden=true;renderRelationValidation()};$("previewRelationActionsBtn").onclick=previewRelationActions;$("executeRelationActionsBtn").onclick=executeRelationActions;$("rollbackRelationActionsBtn").onclick=rollbackRelationActions;$("relationValidationHistoryBtn").onclick=loadRelationHistory;$("rebuildCatalogBtn").onclick=async()=>{if(!confirm(`這會清除 ${adminSelectedGameName()} 的管理員覆寫、推薦與永久刪除清單，但保留使用者進度。確定繼續嗎？`))return;const result=await apiJson(`/api/games/${encodeURIComponent(currentAdminGame())}/admin/catalog/rebuild`,{method:"POST",body:"{}"});showAdminMessage(`目錄已重建：移除覆寫 ${result.removed_overrides}、推薦 ${result.removed_featured}、永久刪除紀錄 ${result.removed_permanent_deletions}。`,"ok");await loadAdminAchievements()};
 
 async function loadAdminReports(){const targetGame=syncAdminSelectedGame(),gameName=adminSelectedGameName(targetGame),requestToken=++adminReportsLoadToken;$("adminReportsBody").innerHTML=`<tr><td colspan="6" class="adminEmpty">正在載入 ${gameName} 成就回報……</td></tr>`;let result;try{result=await apiJson(adminGameApiFor(targetGame,"/api/admin/achievement-reports","/admin/achievement-reports"))}catch(err){if(requestToken===adminReportsLoadToken&&currentAdminGame()===targetGame)$("adminReportsBody").innerHTML=`<tr><td colspan="6" class="adminEmpty error">${esc(gameName)}成就回報讀取失敗：${esc(err.message)}</td></tr>`;return}if(requestToken!==adminReportsLoadToken||currentAdminGame()!==targetGame)return;adminReports=result.reports||[];$("adminReportsBody").innerHTML=adminReports.length?adminReports.map(r=>`<tr><td>${esc(formatAdminDate(r.created_at))}</td><td>${esc(r.email||"已刪除帳號")}</td><td><strong>${esc(r.achievement_name)}</strong><div class="small">${esc(r.achievement_id)}</div></td><td>${esc(r.report_type)}</td><td><div class="detailsBox">${esc(r.message)}</div></td><td><select class="statusSelect reportStatus" data-id="${esc(r.id)}"><option value="open" ${r.status==="open"?"selected":""}>待處理</option><option value="reviewing" ${r.status==="reviewing"?"selected":""}>處理中</option><option value="resolved" ${r.status==="resolved"?"selected":""}>已解決</option><option value="rejected" ${r.status==="rejected"?"selected":""}>不採納</option></select><textarea class="reportAdminNote" rows="4" maxlength="3000" data-id="${esc(r.id)}" placeholder="回覆說明">${esc(r.admin_note||"")}</textarea><a href="#" class="reportThreadLink" data-ticket-id="report-${esc(r.id)}">查看完整對話／持續回覆</a><div class="listItemActions"><button class="secondary saveReportBtn" data-id="${esc(r.id)}">儲存</button><button class="secondary editReportedAchievement" data-achievement-id="${esc(r.achievement_id)}">編輯成就</button><button class="dangerBtn deleteReportBtn" data-id="${esc(r.id)}">刪除回報</button></div></td></tr>`).join(""):`<tr><td colspan="6" class="adminEmpty">${gameName}目前沒有成就回報。</td></tr>`}
-async function loadAdminGuides(){const gameId=syncAdminSelectedGame(),gameName=adminSelectedGameName(gameId),status=$("adminGuideStatusFilter").value||"pending";$("adminGuideSummary").textContent=`正在載入 ${gameName} 攻略投稿……`;$("adminGuidesBody").innerHTML='<tr><td colspan="5" class="adminEmpty">正在載入……</td></tr>';try{const result=await apiJson(`/api/admin/guide-submissions?game_id=${encodeURIComponent(gameId)}&status=${encodeURIComponent(status)}`);adminGuideSubmissions=result.submissions||[];$("adminGuidePendingCount").textContent=String(Number(result.pending_count||0));$("adminGuideSummary").textContent=`${gameName}｜目前列表 ${adminGuideSubmissions.length} 筆；全站等待審查 ${Number(result.pending_count||0)} 筆。`;$("adminGuidesBody").innerHTML=adminGuideSubmissions.length?adminGuideSubmissions.map(item=>{const statusClass=item.status==="approved"?"ok":item.status==="rejected"?"disabled":"pending";return `<tr><td>${esc(formatAdminDate(item.created_at))}</td><td><div class="guideReviewAchievement"><strong>${esc(item.achievement_name||item.achievement_id)}</strong><small>${esc(item.game_name)}｜${esc(item.achievement_id)}</small></div></td><td>${esc(item.provider||"未命名使用者")}</td><td><span class="statusBadge ${statusClass}">${esc(item.status_label||item.status)}</span>${item.is_published?'<div class="small">目前公開版本</div>':''}</td><td><div class="guideReviewRowActions"><button class="secondary viewGuideSubmissionBtn" data-id="${esc(item.id)}" type="button">查看投稿內容</button><a class="secondary" href="${esc(item.guide_url)}" target="_blank" rel="noopener">開啟攻略頁</a></div></td></tr>`}).join(""):`<tr><td colspan="5" class="adminEmpty">${gameName}目前沒有${status==="pending"?"等待審查的":"符合條件的"}攻略投稿。</td></tr>`}catch(err){$("adminGuideSummary").textContent=`${gameName}攻略投稿讀取失敗。`;$("adminGuidesBody").innerHTML=`<tr><td colspan="5" class="adminEmpty error">${esc(err.message)}</td></tr>`}}
+async function loadAdminGuides({live=false,current=()=>true}={}){const gameId=syncAdminSelectedGame(),gameName=adminSelectedGameName(gameId),status=$("adminGuideStatusFilter").value||"pending";if(!live){$("adminGuideSummary").textContent=`正在載入 ${gameName} 攻略投稿……`;$("adminGuidesBody").innerHTML='<tr><td colspan="5" class="adminEmpty">正在載入……</td></tr>'}try{const result=await apiJson(`/api/admin/guide-submissions?game_id=${encodeURIComponent(gameId)}&status=${encodeURIComponent(status)}`);if(!current()||currentAdminGame()!==gameId||($("adminGuideStatusFilter").value||"pending")!==status)return false;adminGuideSubmissions=result.submissions||[];$("adminGuidePendingCount").textContent=String(Number(result.pending_count||0));$("adminGuideSummary").textContent=`${gameName}｜目前列表 ${adminGuideSubmissions.length} 筆；全站等待審查 ${Number(result.pending_count||0)} 筆。`;$("adminGuidesBody").innerHTML=adminGuideSubmissions.length?adminGuideSubmissions.map(item=>{const statusClass=item.status==="approved"?"ok":item.status==="rejected"?"disabled":"pending";return `<tr><td>${esc(formatAdminDate(item.created_at))}</td><td><div class="guideReviewAchievement"><strong>${esc(item.achievement_name||item.achievement_id)}</strong><small>${esc(item.game_name)}｜${esc(item.achievement_id)}</small></div></td><td>${esc(item.provider||"未命名使用者")}</td><td><span class="statusBadge ${statusClass}">${esc(item.status_label||item.status)}</span>${item.is_published?'<div class="small">目前公開版本</div>':''}</td><td><div class="guideReviewRowActions"><button class="secondary viewGuideSubmissionBtn" data-id="${esc(item.id)}" type="button">查看投稿內容</button><a class="secondary" href="${esc(item.guide_url)}" target="_blank" rel="noopener">開啟攻略頁</a></div></td></tr>`}).join(""):`<tr><td colspan="5" class="adminEmpty">${gameName}目前沒有${status==="pending"?"等待審查的":"符合條件的"}攻略投稿。</td></tr>`}catch(err){if(live)throw err;if(!current()||currentAdminGame()!==gameId||($("adminGuideStatusFilter").value||"pending")!==status)return false;$("adminGuideSummary").textContent=`${gameName}攻略投稿讀取失敗。`;$("adminGuidesBody").innerHTML=`<tr><td colspan="5" class="adminEmpty error">${esc(err.message)}</td></tr>`;return false}}
 $("refreshReportsBtn").onclick=loadAdminReports;$("adminReportsBody").onclick=async e=>{const thread=e.target.closest(".reportThreadLink");if(thread){e.preventDefault();$("adminSupportSearch").value="";$("adminSupportStatusFilter").value="";$("adminSupportPriorityFilter").value="";switchAdminTab("support");await loadAdminSupport();selectedAdminTicketId=thread.dataset.ticketId;renderAdminSupport();return}const save=e.target.closest(".saveReportBtn"),edit=e.target.closest(".editReportedAchievement"),del=e.target.closest(".deleteReportBtn");if(edit){if(!adminGameData.length)await loadAdminGameCatalog();const item=adminAchievementRows().find(x=>x.id===edit.dataset.achievementId);return item?openAchievementEditor(item):alert("目前所選遊戲找不到這筆成就。")}if(del){if(!confirm("確定永久刪除這筆成就回報嗎？"))return;await apiJson(adminGameApi(`/api/admin/achievement-reports/${encodeURIComponent(del.dataset.id)}`,`/admin/achievement-reports/${encodeURIComponent(del.dataset.id)}`),{method:"DELETE",body:"{}"});return loadAdminReports()}if(!save)return;const id=save.dataset.id,status=document.querySelector(`.reportStatus[data-id="${CSS.escape(id)}"]`).value,note=document.querySelector(`.reportAdminNote[data-id="${CSS.escape(id)}"]`).value;await apiJson(adminGameApi(`/api/admin/achievement-reports/${encodeURIComponent(id)}`,`/admin/achievement-reports/${encodeURIComponent(id)}`),{method:"PATCH",body:JSON.stringify({status,admin_note:note})});save.textContent="已儲存";setTimeout(()=>save.textContent="儲存",1000)};
 function adminGuideVideoEmbedUrl(value){try{const url=new URL(value,location.origin),host=url.hostname.toLowerCase();if(host==="youtu.be")return `https://www.youtube-nocookie.com/embed/${url.pathname.split("/").filter(Boolean)[0]||""}`;if(host.endsWith("youtube.com")){let id=url.searchParams.get("v")||"";const match=url.pathname.match(/\/(?:embed|shorts)\/([^/]+)/);if(!id&&match)id=match[1];return id?`https://www.youtube-nocookie.com/embed/${id}`:""}const match=url.pathname.match(/\/video\/(BV[A-Za-z0-9]+)/i);if(host.endsWith("bilibili.com")&&match)return `https://player.bilibili.com/player.html?bvid=${match[1]}&page=1`}catch{}return ""}
 function hydrateAdminGuideHistory(root){root.querySelectorAll("figure.guideVideo").forEach(figure=>{figure.querySelector(".guideVideoEmbed")?.remove();const src=adminGuideVideoEmbedUrl(figure.dataset.guideVideoUrl||"");if(!src)return;const wrap=document.createElement("div");wrap.className="guideVideoEmbed";const frame=document.createElement("iframe");frame.src=src;frame.title="攻略影片";frame.loading="lazy";frame.allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";frame.allowFullscreen=true;wrap.append(frame);figure.insertBefore(wrap,figure.firstChild)});root.querySelectorAll(".guideSpoiler").forEach(node=>{node.classList.remove("revealed");node.setAttribute("tabindex","0");node.setAttribute("role","button");node.setAttribute("aria-label","點擊顯示或隱藏反黑內容");node.setAttribute("aria-pressed","false")})}
 function openAdminGuideHistory(item){if(!item)return;const statusClass=item.status==="approved"?"ok":item.status==="rejected"?"disabled":"pending",status=$("guideHistoryStatus"),dialog=$("guideHistoryDialog"),content=$("guideHistoryContent");$("guideHistoryTitle").textContent=item.achievement_name||item.achievement_id||"投稿內容";$("guideHistorySubtitle").textContent=`${item.game_name||adminSelectedGameName(item.game_id)}｜成就 ID ${item.achievement_id||"—"}｜投稿編號 ${item.id||"—"}`;status.className=`statusBadge ${statusClass}`;status.textContent=`${item.status_label||item.status||"未知狀態"}${item.is_published?"｜目前公開版本":""}`;$("guideHistoryProvider").textContent=item.provider||"未命名使用者";$("guideHistoryCreatedAt").textContent=formatAdminDate(item.created_at);$("guideHistoryUpdatedAt").textContent=formatAdminDate(item.updated_at);$("guideHistoryReviewedAt").textContent=item.reviewed_at?formatAdminDate(item.reviewed_at):"尚未審核";$("guideHistoryReviewer").textContent=item.reviewer||"—";const note=String(item.review_note||"").trim();$("guideHistoryNote").hidden=!note;$("guideHistoryNoteText").textContent=note;content.innerHTML=item.content_html||'<div class="adminEmpty">這筆投稿沒有可顯示的內容。</div>';hydrateAdminGuideHistory(content);if(!dialog.open)dialog.showModal();dialog.querySelector(".dialogBody").scrollTop=0}
-$("refreshAdminGuidesBtn").onclick=loadAdminGuides;$("adminGuideStatusFilter").onchange=loadAdminGuides;$("adminGuidesBody").onclick=event=>{const button=event.target.closest(".viewGuideSubmissionBtn");if(!button)return;openAdminGuideHistory(adminGuideSubmissions.find(item=>String(item.id)===String(button.dataset.id)))};$("closeGuideHistoryBtn").onclick=()=>$("guideHistoryDialog").close();$("guideHistoryDialog").addEventListener("click",event=>{if(event.target===$("guideHistoryDialog"))$("guideHistoryDialog").close()});$("guideHistoryContent").addEventListener("click",event=>{const spoiler=event.target.closest(".guideSpoiler");if(!spoiler)return;spoiler.classList.toggle("revealed");spoiler.setAttribute("aria-pressed",String(spoiler.classList.contains("revealed")))});$("guideHistoryContent").addEventListener("keydown",event=>{if(!["Enter"," "].includes(event.key))return;const spoiler=event.target.closest(".guideSpoiler");if(!spoiler)return;event.preventDefault();spoiler.click()});
+$("refreshAdminGuidesBtn").onclick=loadAdminGuides;$("adminGuideStatusFilter").onchange=loadAdminGuides;$("adminGuidesBody").onclick=event=>{const button=event.target.closest(".viewGuideSubmissionBtn");if(!button)return;const item=adminGuideSubmissions.find(item=>String(item.id)===String(button.dataset.id));if(!item)return;openAdminGuideHistory(item)};$("closeGuideHistoryBtn").onclick=()=>$("guideHistoryDialog").close();$("guideHistoryDialog").addEventListener("click",event=>{if(event.target===$("guideHistoryDialog"))$("guideHistoryDialog").close()});$("guideHistoryContent").addEventListener("click",event=>{const spoiler=event.target.closest(".guideSpoiler");if(!spoiler)return;spoiler.classList.toggle("revealed");spoiler.setAttribute("aria-pressed",String(spoiler.classList.contains("revealed")))});$("guideHistoryContent").addEventListener("keydown",event=>{if(!["Enter"," "].includes(event.key))return;const spoiler=event.target.closest(".guideSpoiler");if(!spoiler)return;event.preventDefault();spoiler.click()});
 // ----- 管理員：公告 -----
 function clearAnnouncementForm(){$("announcementForm").reset()}$("clearAnnouncementBtn").onclick=clearAnnouncementForm;
 function toDatetimeLocal(timestamp){if(!timestamp)return "";const date=new Date(Number(timestamp)*1000),offset=date.getTimezoneOffset()*60000;return new Date(date-offset).toISOString().slice(0,16)}
@@ -2838,7 +3031,7 @@ function renderAdminAnnouncements(){
  $("announcementPageJumpLabel").hidden=!desktop||pages<=1;$("announcementPageJump").innerHTML=Array.from({length:pages},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join("");$("announcementPageJump").value=String(adminAnnouncementPage);
  $("announcementPrevPage").disabled=!desktop||adminAnnouncementPage<=1;$("announcementNextPage").disabled=!desktop||adminAnnouncementPage>=pages;
 }
-async function loadAdminAnnouncements(){const r=await apiJson("/api/admin/announcements");adminAnnouncements=r.announcements||[];renderAdminAnnouncements()}
+async function loadAdminAnnouncements({current=()=>true}={}){const r=await apiJson("/api/admin/announcements");if(!current())return false;adminAnnouncements=r.announcements||[];renderAdminAnnouncements()}
 $("announcementForm").onsubmit=async e=>{e.preventDefault();const payload=announcementFormPayload("announcement");if(!payload)return;await apiJson("/api/admin/announcements",{method:"POST",body:JSON.stringify(payload)});clearAnnouncementForm();await loadAdminAnnouncements()};
 $("announcementEditForm").onsubmit=async e=>{e.preventDefault();const id=$("announcementEditId").value,payload=announcementFormPayload("announcementEdit");if(!id||!payload)return;await apiJson(`/api/admin/announcements/${encodeURIComponent(id)}`,{method:"PUT",body:JSON.stringify(payload)});closeAnnouncementEditor();await loadAdminAnnouncements()};
 $("closeAnnouncementEditBtn").onclick=$("cancelAnnouncementEditBtn").onclick=closeAnnouncementEditor;
@@ -2851,9 +3044,18 @@ $("announcementPageJump").onchange=e=>{adminAnnouncementPage=Number(e.target.val
 function updateNotificationRecipientCount(){const value=$("notificationTarget").value;const admins=adminNotificationRecipients.filter(user=>user.role==='admin'&&user.is_active);$("notificationRecipientCount").textContent=value==='__admins__'?`預計接收：${admins.length} 位啟用中管理員`:value==='__all__'?'預計接收：全體使用者':`預計接收：1 位指定使用者`}
 const NOTIFICATION_KIND_LABELS={info:"一般",account:"帳號",support:"客服",report:"成就回報",sync:"資料更新",warning:"提醒",guide:"攻略",redeem:"兌換碼"};
 function notificationKindLabel(value){return NOTIFICATION_KIND_LABELS[value]||"其他通知"}
-async function loadAdminNotifications(){const selected=$("notificationTarget").value||'__all__';const result=await apiJson("/api/admin/notifications");adminNotifications=result.notifications||[];adminNotificationRecipients=result.recipients||[];const options=adminNotificationRecipients.map(user=>`<option value="${esc(user.email)}">${esc(user.username||user.email)}｜${esc(user.email)}</option>`).join("");$("notificationTarget").innerHTML='<option value="__all__">全體使用者</option><option value="__admins__">全部管理員</option>'+options;if([...$("notificationTarget").options].some(x=>x.value===selected))$("notificationTarget").value=selected;updateNotificationRecipientCount();$("adminNotificationList").innerHTML=adminNotifications.length?adminNotifications.map(item=>`<article class="homeNotice"><div class="announcementSummary"><h3><span class="announcementLevelBadge info">${esc(notificationKindLabel(item.kind||'info'))}</span>${esc(item.title)}</h3></div><div class="announcementDetails"><p>${esc(item.body)}</p><div class="notificationMeta">對象：${esc(item.target_email||'全體使用者')}｜建立者：${esc(item.creator_email||'系統')}｜${esc(formatAdminDate(item.created_at))}${item.link?`｜連結 ${esc(item.link)}`:''}</div><div class="listItemActions"><button class="dangerBtn deleteAdminNotificationBtn" data-id="${esc(item.id)}">刪除</button></div></div></article>`).join(""):'<div class="adminEmpty">目前沒有站內通知。</div>'}
+async function loadAdminNotifications({live=false,current=()=>true,changed=null}={}){const result=await apiJson("/api/admin/notifications");if(!current())return false;const selected=$("notificationTarget").value||'__all__';if(!live||!changed||changed.has("users")){adminNotificationRecipients=result.recipients||[];const options=adminNotificationRecipients.map(user=>`<option value="${esc(user.email)}">${esc(user.username||user.email)}｜${esc(user.email)}</option>`).join("");$("notificationTarget").innerHTML='<option value="__all__">全體使用者</option><option value="__admins__">全部管理員</option>'+options;if([...$("notificationTarget").options].some(x=>x.value===selected))$("notificationTarget").value=selected;updateNotificationRecipientCount()}if(live&&changed&&!changed.has("notifications"))return;adminNotifications=result.notifications||[];$("adminNotificationList").innerHTML=adminNotifications.length?adminNotifications.map(item=>`<article class="homeNotice"><div class="announcementSummary"><h3><span class="announcementLevelBadge info">${esc(notificationKindLabel(item.kind||'info'))}</span>${esc(item.title)}</h3></div><div class="announcementDetails"><p>${esc(item.body)}</p><div class="notificationMeta">對象：${esc(item.target_email||'全體使用者')}｜建立者：${esc(item.creator_email||'系統')}｜${esc(formatAdminDate(item.created_at))}${item.link?`｜連結 ${esc(item.link)}`:''}</div><div class="listItemActions"><button class="dangerBtn deleteAdminNotificationBtn" data-id="${esc(item.id)}">刪除</button></div></div></article>`).join(""):'<div class="adminEmpty">目前沒有站內通知。</div>'}
 // ----- 管理員：兌換碼 -----
-let redeemAdminState={games:[],servers:[],codes:[],import_batches:[]};
+let redeemAdminState={games:[],servers:[],codes:[],import_batches:[],game_id_aliases:{},capabilities:{}};
+function redeemAliasGameId(value){let id=String(value||"").trim(),seen=new Set();while(redeemAdminState.game_id_aliases?.[id]&&!seen.has(id)){seen.add(id);id=String(redeemAdminState.game_id_aliases[id]||"").trim()}return id}
+function normalizeRedeemGameId(value){return String(value||"").trim().toLowerCase()}
+function redeemGameIdCanRename(){return redeemAdminState.capabilities?.redeem_game_id_rename===true}
+function updateRedeemGameIdEditorState(original=""){
+ const input=$("redeemGameId"),hint=$("redeemGameIdHint");
+ if(!original){input.disabled=false;hint.textContent="新增遊戲可直接設定 ID。";return}
+ input.disabled=!redeemGameIdCanRename();
+ hint.textContent=redeemGameIdCanRename()?"可修改 ID；儲存前會先備份並同步轉移關聯資料。":"目前後端尚未啟用 ID 更名，請重啟後再試。";
+}
 let redeemGameOrderSaving=false;
 let redeemServerOrderSaving=false;
 let redeemImportState={batchId:"",summary:null,items:[],canExecute:false};
@@ -2862,14 +3064,14 @@ let redeemImportHistoryState={page:1,page_size:20,total:0,pages:1};
 let redeemImportDetailBatch=null;
 let redeemImportRowSequence=0;
 let redeemImportHistorySearchTimer=0;
-function redeemGameName(gameId){return redeemAdminState.games.find(game=>game.game_id===gameId)?.name||gameId||"—"}
+function redeemGameName(gameId){const current=redeemAliasGameId(gameId);return redeemAdminState.games.find(game=>game.game_id===current)?.name||current||"—"}
 function redeemGameOptions(selected=""){return redeemAdminState.games.length?redeemAdminState.games.map(game=>`<option value="${esc(game.game_id)}" ${game.game_id===selected?'selected':''}>${esc(game.name)}｜${esc(game.game_id)}${game.enabled?'':'（停用）'}</option>`).join(""):'<option value="">請先新增遊戲</option>'}
-function renderRedeemImportHistoryGameFilter(){const select=$("redeemImportHistoryGameFilter"),selected=select.value;select.innerHTML='<option value="">全部遊戲</option>'+redeemAdminState.games.map(game=>`<option value="${esc(game.game_id)}">${esc(game.name)}</option>`).join("");select.value=selected}
+function renderRedeemImportHistoryGameFilter(){const select=$("redeemImportHistoryGameFilter"),selected=redeemAliasGameId(select.value);select.innerHTML='<option value="">全部遊戲</option>'+redeemAdminState.games.map(game=>`<option value="${esc(game.game_id)}">${esc(game.name)}</option>`).join("");select.value=selected}
 function redeemServersForGame(gameId,{enabledOnly=false}={}){return redeemAdminState.servers.filter(server=>server.game_id===gameId&&(!enabledOnly||server.enabled))}
 function selectedRedeemServerIds(){return [...$("redeemCodeServers").querySelectorAll("input[type='checkbox']:checked")].map(input=>input.value).filter(Boolean)}
 function renderRedeemCodeServerOptions(selected=null){const gameId=$("redeemCodeGame").value,servers=redeemServersForGame(gameId,{enabledOnly:true}),chosen=new Set(Array.isArray(selected)?selected:selectedRedeemServerIds());$("redeemCodeServers").innerHTML=servers.length?servers.map(server=>`<label class="redeemServerOption ${chosen.has(server.id)?'selected':''}"><input type="checkbox" value="${esc(server.id)}" ${chosen.has(server.id)?'checked':''}><span>${esc(server.name)}</span></label>`).join(""):'<div class="adminEmpty">請先新增並啟用服務器。</div>'}
-function renderRedeemGameSelects(){const first=redeemAdminState.games[0]?.game_id||"",serverSelected=$("redeemServerGame").value||first,codeSelected=$("redeemCodeGame").value||serverSelected||first,importSelected=$("redeemImportGame").value||first;$("redeemServerGame").innerHTML=redeemGameOptions(serverSelected);$("redeemCodeGame").innerHTML=redeemGameOptions(codeSelected);$("redeemImportGame").innerHTML=redeemGameOptions(importSelected);if(redeemAdminState.games.length&&!$("redeemServerGame").value)$("redeemServerGame").value=first;if(redeemAdminState.games.length&&!$("redeemCodeGame").value)$("redeemCodeGame").value=$("redeemServerGame").value||first;if(redeemAdminState.games.length&&!$("redeemImportGame").value)$("redeemImportGame").value=first;renderRedeemImportHistoryGameFilter();renderRedeemCodeServerOptions();refreshRedeemImportRowGameOptions();refreshRedeemImportRowServerOptions(false)}
-function clearRedeemGameForm(){mountAdminEditorLanguage("redeemGameForm",null);$("redeemGameForm").reset();$("redeemGameOriginalId").value="";$("redeemGameId").disabled=false;$("redeemGameOrder").value=String(redeemAdminState.games.length);$("redeemGameEnabled").value="true"}
+function renderRedeemGameSelects(){const first=redeemAdminState.games[0]?.game_id||"",serverSelected=redeemAliasGameId($("redeemServerGame").value)||first,codeSelected=redeemAliasGameId($("redeemCodeGame").value)||serverSelected||first,importSelected=redeemAliasGameId($("redeemImportGame").value)||first;$("redeemServerGame").innerHTML=redeemGameOptions(serverSelected);$("redeemCodeGame").innerHTML=redeemGameOptions(codeSelected);$("redeemImportGame").innerHTML=redeemGameOptions(importSelected);if(redeemAdminState.games.length&&!$("redeemServerGame").value)$("redeemServerGame").value=first;if(redeemAdminState.games.length&&!$("redeemCodeGame").value)$("redeemCodeGame").value=$("redeemServerGame").value||first;if(redeemAdminState.games.length&&!$("redeemImportGame").value)$("redeemImportGame").value=first;renderRedeemImportHistoryGameFilter();renderRedeemCodeServerOptions();refreshRedeemImportRowGameOptions();refreshRedeemImportRowServerOptions(false)}
+function clearRedeemGameForm(){mountAdminEditorLanguage("redeemGameForm",null);$("redeemGameForm").reset();$("redeemGameOriginalId").value="";$("redeemGameOrder").value=String(redeemAdminState.games.length);$("redeemGameEnabled").value="true";updateRedeemGameIdEditorState()}
 function clearRedeemServerForm({keepGame=false}={}){const game=$("redeemServerGame").value;$("redeemServerForm").reset();$("redeemServerId").value="";$("redeemServerEnabled").value="true";renderRedeemGameSelects();if(keepGame&&game)$("redeemServerGame").value=game;$("redeemServerOrder").value=String(redeemServersForGame($("redeemServerGame").value).length)}
 function redeemCodeKey(value){return String(value||"").trim()}
 function findRedeemCodeDuplicate(gameId,code,excludeId=""){const key=redeemCodeKey(code);return key?redeemAdminState.codes.find(row=>row.game_id===gameId&&row.id!==excludeId&&redeemCodeKey(row.code)===key):null}
@@ -2879,7 +3081,7 @@ function closeRedeemCodeEditor(){const dialog=$("redeemCodeEditorDialog");if(dia
 function openRedeemCodeEditor(code){if(!code)return;$("redeemCodeId").value=code.id;$("redeemCodeGame").value=code.game_id;$("redeemCodeValue").value=code.code;$("redeemCodeSource").value=code.source||"";$("redeemCodeReward").value=code.reward||"";$("redeemCodeStart").value=toDateInput(code.start_at);$("redeemCodeEnd").value=toDateInput(code.end_at);$("redeemCodeUrl").value=code.redeem_url||"";$("redeemCodeEditorSubtitle").textContent=`${redeemGameName(code.game_id)}｜${code.code}`;renderRedeemCodeServerOptions(code.server_ids||[]);updateRedeemCodeDuplicateNotice();const dialog=$("redeemCodeEditorDialog");if(!dialog.open)dialog.showModal();setTimeout(()=>$("redeemCodeValue").focus({preventScroll:true}),60)}
 function redeemDateText(value){return value?new Date(Number(value)*1000).toLocaleDateString("zh-TW",{year:"numeric",month:"2-digit",day:"2-digit"}):"未設定"}
 function redeemTimeText(row){if(row.start_at&&row.end_at)return `${redeemDateText(row.start_at)} 至 ${redeemDateText(row.end_at)}`;if(row.start_at)return `${redeemDateText(row.start_at)} 起`;if(row.end_at)return `${redeemDateText(row.end_at)} 截止`;return "未設定"}
-function renderRedeemCodeFilter(){const select=$("redeemCodeGameFilter"),selected=select.value;select.innerHTML='<option value="">全部遊戲</option>'+redeemAdminState.games.map(game=>`<option value="${esc(game.game_id)}">${esc(game.name)}｜${esc(game.game_id)}${game.enabled?'':'（停用）'}</option>`).join("");select.value=selected&&redeemAdminState.games.some(game=>game.game_id===selected)?selected:"";return select.value}
+function renderRedeemCodeFilter(){const select=$("redeemCodeGameFilter"),selected=redeemAliasGameId(select.value);select.innerHTML='<option value="">全部遊戲</option>'+redeemAdminState.games.map(game=>`<option value="${esc(game.game_id)}">${esc(game.name)}｜${esc(game.game_id)}${game.enabled?'':'（停用）'}</option>`).join("");select.value=selected&&redeemAdminState.games.some(game=>game.game_id===selected)?selected:"";return select.value}
 function renderRedeemCodeRows(){const gameId=$("redeemCodeGameFilter").value,rows=gameId?redeemAdminState.codes.filter(code=>code.game_id===gameId):redeemAdminState.codes;$("redeemCodeListSummary").textContent=gameId?`${redeemGameName(gameId)}：${rows.length} 筆兌換碼`:`全部遊戲：${rows.length} 筆兌換碼`;$("redeemCodeBody").innerHTML=rows.length?rows.map(code=>`<tr><td>${esc(redeemGameName(code.game_id))}</td><td><span class="redeemCodeValue">${esc(code.code)}</span></td><td><div class="detailsBox">${esc(code.source||"—")}</div></td><td><div class="detailsBox">${esc(code.reward||"—")}</div></td><td>${esc(redeemTimeText(code))}</td><td><div class="redeemServerChips">${(code.servers||[]).length?(code.servers||[]).map(server=>`<span>${esc(server.name)}</span>`).join(""):"—"}</div></td><td><div class="adminActions"><button class="secondary editRedeemCodeBtn" data-id="${esc(code.id)}" type="button">編輯</button><button class="dangerBtn deleteRedeemCodeBtn" data-id="${esc(code.id)}" type="button">刪除</button></div></td></tr>`).join(""):`<tr><td colspan="7" class="adminEmpty">${gameId?"此遊戲目前沒有兌換碼。":"目前沒有兌換碼。"}</td></tr>`}
 function redeemImportActionLabel(action){return({create:"新增",update:"更新",skip:"略過",unchanged:"不變",error:"錯誤"})[action]||action}
 function redeemImportStatusLabel(status){return({preview_ready:"等待套用",completed:"已完成",rolled_back:"已復原"})[status]||status}
@@ -2889,7 +3091,7 @@ function redeemImportBatchGameIds(batch){const values=Array.isArray(batch?.summa
 function redeemImportBatchGameLabel(batch){const ids=redeemImportBatchGameIds(batch);return ids.length?ids.map(redeemGameName).join("、"):"未指定遊戲"}
 function parseRedeemDelimitedRows(source,delimiter){const rows=[],cells=[];let value="",quoted=false;for(let index=0;index<source.length;index++){const char=source[index];if(char==='"'){if(quoted&&source[index+1]==='"'){value+='"';index++}else quoted=!quoted;continue}if(char===delimiter&&!quoted){cells.push(value.trim());value="";continue}if(char==='\n'&&!quoted){cells.push(value.trim());if(cells.some(cell=>cell!==""))rows.push(cells.splice(0));else cells.length=0;value="";continue}if(char!=='\r')value+=char}cells.push(value.trim());if(cells.some(cell=>cell!==""))rows.push(cells);return rows}
 function redeemImportDate(value,{endOfDay=false}={}){const text=String(value||"").trim();if(!text)return null;if(/^\d{9,12}$/.test(text))return Number(text);const normalized=text.replaceAll("/","-");return fromDateInput(normalized,{endOfDay})}
-function redeemImportGameId(value){const text=String(value||"").trim();return redeemAdminState.games.find(game=>game.game_id.toLowerCase()===text.toLowerCase()||game.name===text)?.game_id||text}
+function redeemImportGameId(value){const text=String(value||"").trim(),resolved=redeemAliasGameId(text);return redeemAdminState.games.find(game=>game.game_id.toLowerCase()===resolved.toLowerCase()||game.name===text)?.game_id||resolved}
 function redeemImportRowGameOptions(selected=""){const gameId=redeemImportGameId(selected),known=redeemAdminState.games.some(game=>game.game_id===gameId);return`${gameId&&!known?`<option value="${esc(gameId)}" selected>${esc(gameId)}（不存在）</option>`:""}${redeemGameOptions(gameId)}`}
 function redeemImportRowGameId(row){return String(row?.querySelector(".redeemImportRowGame")?.value||"").trim()}
 function refreshRedeemImportRowGameOptions(){[...$("redeemImportRows").querySelectorAll(".redeemImportEditorRow")].forEach(row=>{const select=row.querySelector(".redeemImportRowGame"),selected=redeemImportRowGameId(row)||$("redeemImportGame").value;if(select)select.innerHTML=redeemImportRowGameOptions(selected)})}
@@ -2924,7 +3126,7 @@ function redeemImportHistoryHasFilters(){return Boolean($("redeemImportHistoryGa
 function renderRedeemImportHistory(){const rows=redeemAdminState.import_batches||[];$("redeemImportHistory").innerHTML=rows.length?rows.map(batch=>{const summary=batch.summary||{},statusClass=batch.status==='completed'?'ok':batch.status==='preview_ready'?'pending':'disabled',game=redeemImportBatchGameLabel(batch);return `<article class="listItem redeemImportHistoryCard" data-redeem-import-batch="${esc(batch.id)}"><div><h4>${esc(game)} <span class="statusBadge ${statusClass}">${esc(redeemImportStatusLabel(batch.status))}</span><span class="small">${Number(summary.total||0)} 列</span></h4><div class="redeemImportHistoryMeta"><span>${esc(formatAdminDate(batch.created_at))}</span><span>${esc(redeemImportActorLabel(batch.creator))}</span><span>${esc(redeemImportInputLabel(batch))}</span><span>新增 ${Number(summary.create||0)}｜更新 ${Number(summary.update||0)}｜錯誤 ${Number(summary.errors||0)}</span></div></div><div class="detailsBox redeemImportHistoryReason">${esc(batch.reason||"未填寫批次原因")}</div><div class="redeemImportHistoryActions">${redeemImportBatchActionMarkup(batch)}</div></article>`}).join(""):`<div class="adminEmpty">${redeemImportHistoryHasFilters()?"沒有符合篩選條件的批次紀錄。":"尚無批次紀錄。"}</div>`;$("redeemImportHistoryResultSummary").textContent=`${redeemImportHistoryHasFilters()?"符合篩選":"全部紀錄"}：${redeemImportHistoryState.total} 筆`;const pager=$("redeemImportHistoryPager");pager.hidden=redeemImportHistoryState.total<=redeemImportHistoryState.page_size;$("redeemImportHistoryPageText").textContent=`第 ${redeemImportHistoryState.page} / ${redeemImportHistoryState.pages} 頁｜共 ${redeemImportHistoryState.total} 筆`;$("previousRedeemImportHistoryBtn").disabled=redeemImportHistoryState.page<=1;$("nextRedeemImportHistoryBtn").disabled=redeemImportHistoryState.page>=redeemImportHistoryState.pages}
 function updateRedeemImportHistoryPageJump(){const jump=$("redeemImportHistoryPageJump");jump.innerHTML=Array.from({length:redeemImportHistoryState.pages},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join("");jump.value=String(redeemImportHistoryState.page)}
 function redeemImportHistoryQuery(page){const params=new URLSearchParams({page:String(page),page_size:String(redeemImportHistoryState.page_size)}),game=$("redeemImportHistoryGameFilter").value,status=$("redeemImportHistoryStatusFilter").value,dateFrom=fromDateInput($("redeemImportHistoryDateFrom").value),dateTo=fromDateInput($("redeemImportHistoryDateTo").value,{endOfDay:true}),search=$("redeemImportHistorySearch").value.trim();if(game)params.set("game_id",game);if(status)params.set("status",status);if(dateFrom!==null)params.set("date_from",String(dateFrom));if(dateTo!==null)params.set("date_to",String(dateTo));if(search)params.set("search",search);return params}
-async function loadRedeemImportHistory(page=redeemImportHistoryState.page){const result=await apiJson(`/api/admin/redeem/import/batches?${redeemImportHistoryQuery(page)}`);redeemAdminState.import_batches=result.items||[];redeemImportHistoryState={page:Number(result.page||1),page_size:Number(result.page_size||20),total:Number(result.total||0),pages:Number(result.pages||1)};renderRedeemImportHistory();updateRedeemImportHistoryPageJump()}
+async function loadRedeemImportHistory(page=redeemImportHistoryState.page,current=()=>true){const query=redeemImportHistoryQuery(page),request=++redeemImportReadToken;const result=await apiJson(`/api/admin/redeem/import/batches?${redeemImportHistoryQuery(page)}`);if(request!==redeemImportReadToken||!current()||String(query)!==String(redeemImportHistoryQuery(page)))return false;redeemAdminState.import_batches=result.items||[];redeemImportHistoryState={page:Number(result.page||1),page_size:Number(result.page_size||20),total:Number(result.total||0),pages:Number(result.pages||1)};renderRedeemImportHistory();updateRedeemImportHistoryPageJump()}
 function redeemImportBatchById(batchId){return redeemAdminState.import_batches.find(batch=>batch.id===batchId)||(redeemImportDetailBatch?.id===batchId?redeemImportDetailBatch:null)}
 async function executeRedeemImportBatch(batchId,button){const batch=redeemImportBatchById(batchId);if(!batch?.can_execute)return;const summary=batch.summary||{};let reason=String(batch.reason||"").trim();if(Number(summary.total||0)>1&&reason.length<3){const entered=prompt("此批次包含多筆兌換碼，請輸入至少 3 個字的批次原因：",reason);if(entered===null)return;reason=entered.trim();if(reason.length<3)return alert("批次原因至少需要 3 個字。")}if(!confirm(`確定套用此批次嗎？\n新增 ${Number(summary.create||0)} 筆、更新 ${Number(summary.update||0)} 筆。\n系統會先建立資料庫備份。`))return;if(button)button.disabled=true;try{const result=await apiJson(`/api/admin/redeem/import/batches/${encodeURIComponent(batchId)}/execute`,{method:"POST",body:JSON.stringify({reason})});if($("redeemImportDetailDialog").open)$("redeemImportDetailDialog").close();await loadRedeemAdmin();showAdminMessage(`兌換碼批次已完成，共處理 ${Number(result.summary?.applied||0)} 筆。`,"ok")}catch(error){if(button)button.disabled=false;showAdminMessage(error.message,"error")}}
 async function deleteRedeemImportBatch(batchId,button){const batch=redeemImportBatchById(batchId);if(!batch?.can_delete)return;if(!confirm("確定刪除此未完成批次嗎？\n只會刪除預覽與逐筆紀錄，不會刪除已存在的兌換碼。\n此動作無法復原。"))return;const historyPage=redeemImportHistoryState.page;if(button)button.disabled=true;try{await apiJson(`/api/admin/redeem/import/batches/${encodeURIComponent(batchId)}`,{method:"DELETE"});if(redeemImportState.batchId===batchId){redeemImportState={batchId:"",summary:null,items:[],canExecute:false};renderRedeemImportPreview()}if($("redeemImportDetailDialog").open)$("redeemImportDetailDialog").close();await loadRedeemImportHistory(historyPage);showAdminMessage("未完成的兌換碼批次紀錄已刪除。","ok")}catch(error){if(button)button.disabled=false;showAdminMessage(error.message,"error")}}
@@ -2933,10 +3135,10 @@ function clearRedeemImport(){$("redeemImportForm").reset();$("redeemImportRows")
 const adminRedeemLanguageNames={
  genshin:['Genshin Impact','原神','原神'],hsr:['Honkai: Star Rail','崩壊：スターレイル','崩坏：星穹铁道'],
  zzz:['Zenless Zone Zero','ゼンレスゾーンゼロ','绝区零'],wuwa:['Wuthering Waves','鳴潮','鸣潮'],
- nte:['Neverness to Everness','異環','异环'],endfield:['Arknights: Endfield','アークナイツ：エンドフィールド','明日方舟：终末地'],
+ nte:['Neverness to Everness','NTE','异环'],endfield:['Arknights: Endfield','アークナイツ：エンドフィールド','明日方舟：终末地'],
  hna:['Honkai: Nexus Anima','崩壊：ネクサスアニマ','崩坏：因缘精灵']
 };
-function adminRedeemLanguageItem(row){const names=adminRedeemLanguageNames[row.game_id==='wuthering-waves'?'wuwa':row.game_id];const source=names?Object.fromEntries(['en','ja','zh-Hans'].map((language,index)=>[language,{name:names[index]}])):{};return {...row,sourceLocalizations:source,localizations:Object.fromEntries(['en','ja','zh-Hans'].map(language=>[language,{...(source[language]||{}),...(row.localizations?.[language]||{})}]))}}
+function adminRedeemLanguageItem(row){const identity=row.identity_game_id||row.game_id,names=adminRedeemLanguageNames[identity==='wuthering-waves'?'wuwa':identity];const source=names?Object.fromEntries(['en','ja','zh-Hans'].map((language,index)=>[language,{name:names[index]}])):{};return {...row,sourceLocalizations:source,localizations:Object.fromEntries(Object.keys(adminContentLanguageNames).filter(code=>code!=='zh-Hant').map(language=>[language,{...(source[language]||{}),...(row.localizations?.[language]||{})}]))}}
 function redeemManualOrderCard(row,index,type,saving=false){
  const game=type==="game",key=game?row.game_id:row.id,name=row.name,label=game?`${row.name} ${row.game_id}`:row.name,detail=game?`ID：${row.game_id}${row.note?`｜${row.note}`:""}`:`遊戲：${redeemGameName(row.game_id)}`;
  return `<article class="manualOrderItem redeemManualOrderItem ${saving?'manualOrderSaving':''}" data-order-key="${esc(key)}" data-order-label="${esc(label)}" ${game?`data-game-id="${esc(key)}"`:`data-server-id="${esc(key)}"`}><div class="redeemManualOrderLead">${manualOrderDragMarkup(name,index,saving)}</div><div class="redeemManualOrderContent"><div class="redeemGameLanguageHeading"><strong>${esc(name)}</strong> <span class="statusBadge ${row.enabled?'ok':'disabled'}">${row.enabled?'啟用':'停用'}</span></div><p>${esc(detail)}</p></div><div class="listItemActions redeemManualOrderActions"><button class="secondary ${game?'editRedeemGameBtn':'editRedeemServerBtn'}" type="button" ${saving?'disabled':''}>編輯</button><button class="dangerBtn ${game?'deleteRedeemGameBtn':'deleteRedeemServerBtn'}" type="button" ${saving?'disabled':''}>刪除</button></div></article>`;
@@ -2963,7 +3165,20 @@ function renderRedeemAdmin(){
  if(serverRows.length>1&&!redeemServerOrderSaving)installManualOrderDrag(serverList,ids=>persistRedeemServerOrder(ids,serverGame));
  if(!$("redeemImportRows").querySelector(".redeemImportEditorRow"))addRedeemImportRow();renderRedeemCodeFilter();renderRedeemCodeRows();renderRedeemImportHistory();updateRedeemImportHistoryPageJump();updateRedeemCodeDuplicateNotice();analyzeRedeemImportRows()
 }
-async function loadRedeemAdmin(){const requestedHistoryPage=redeemImportHistoryState.page;try{const result=await apiJson("/api/admin/redeem"),pagination=result.import_batch_pagination||{};redeemAdminState={games:result.games||[],servers:result.servers||[],codes:result.codes||[],import_batches:result.import_batches||[]};redeemImportHistoryState={page:Number(pagination.page||1),page_size:Number(pagination.page_size||20),total:Number(pagination.total||0),pages:Number(pagination.pages||1)};renderRedeemAdmin();if(redeemImportHistoryHasFilters()||requestedHistoryPage>1)await loadRedeemImportHistory(requestedHistoryPage)}catch(err){showAdminMessage(err.message,"error")}}
+async function loadRedeemAdmin({live=false,current=()=>true,changed=null}={}){
+ if(live&&changed?.size===1&&changed.has("redeem_imports"))return loadRedeemImportHistory(redeemImportHistoryState.page,current);
+ const requestedHistoryPage=redeemImportHistoryState.page;
+ try{
+  const result=await apiJson("/api/admin/redeem"),pagination=result.import_batch_pagination||{};
+  if(!current())return false;
+  const customHistory=redeemImportHistoryHasFilters()||requestedHistoryPage>1||requestedHistoryPage!==redeemImportHistoryState.page;
+  const historyPage=redeemImportHistoryState.page;
+  redeemAdminState={games:result.games||[],servers:result.servers||[],codes:result.codes||[],import_batches:customHistory?redeemAdminState.import_batches:result.import_batches||[],game_id_aliases:result.game_id_aliases||{},capabilities:result.capabilities||{}};
+  if(!customHistory)redeemImportHistoryState={page:Number(pagination.page||1),page_size:Number(pagination.page_size||20),total:Number(pagination.total||0),pages:Number(pagination.pages||1)};
+  renderRedeemAdmin();
+  if(customHistory)return await loadRedeemImportHistory(historyPage,current);
+ }catch(err){if(live)throw err;if(current())showAdminMessage(err.message,"error");return false}
+}
 $("refreshRedeemAdminBtn").onclick=loadRedeemAdmin;$("clearRedeemGameBtn").onclick=clearRedeemGameForm;$("clearRedeemServerBtn").onclick=()=>clearRedeemServerForm();$("redeemServerGame").onchange=()=>{clearRedeemServerForm({keepGame:true});renderRedeemAdmin()};$("redeemCodeGame").onchange=()=>{renderRedeemCodeServerOptions([]);updateRedeemCodeDuplicateNotice()};$("redeemCodeValue").oninput=updateRedeemCodeDuplicateNotice;$("editDuplicateRedeemCodeBtn").onclick=()=>openRedeemCodeEditor(redeemAdminState.codes.find(code=>code.id===$("editDuplicateRedeemCodeBtn").dataset.id));$("redeemCodeGameFilter").onchange=renderRedeemCodeRows;
 $("closeRedeemCodeEditorBtn").onclick=closeRedeemCodeEditor;$("cancelRedeemCodeEditorBtn").onclick=closeRedeemCodeEditor;$("redeemCodeEditorDialog").onclose=resetRedeemCodeEditor;$("redeemCodeEditorDialog").onclick=event=>{if(event.target===$("redeemCodeEditorDialog"))closeRedeemCodeEditor()};
 $("closeRedeemImportDetailBtn").onclick=()=>$("redeemImportDetailDialog").close();$("redeemImportDetailDialog").onclick=event=>{if(event.target===$("redeemImportDetailDialog"))$("redeemImportDetailDialog").close()};$("copyRedeemImportIdBtn").onclick=async()=>{if(!redeemImportDetailBatch?.id)return;try{await navigator.clipboard.writeText(redeemImportDetailBatch.id);showAdminMessage("批次編號已複製。","ok")}catch{alert(`批次編號：${redeemImportDetailBatch.id}`)}};$("executeRedeemImportDetailBtn").onclick=event=>executeRedeemImportBatch(event.currentTarget.dataset.batchId,event.currentTarget);$("rollbackRedeemImportDetailBtn").onclick=event=>rollbackRedeemImportBatch(event.currentTarget.dataset.batchId,event.currentTarget);$("deleteRedeemImportDetailBtn").onclick=event=>deleteRedeemImportBatch(event.currentTarget.dataset.batchId,event.currentTarget);
@@ -2985,69 +3200,283 @@ $("redeemImportHistory").onclick=event=>{const button=event.target.closest(".vie
 $("previousRedeemImportHistoryBtn").onclick=()=>loadRedeemImportHistory(redeemImportHistoryState.page-1).catch(error=>showAdminMessage(error.message,"error"));$("nextRedeemImportHistoryBtn").onclick=()=>loadRedeemImportHistory(redeemImportHistoryState.page+1).catch(error=>showAdminMessage(error.message,"error"));
 $("redeemImportHistoryPageJump").onchange=e=>loadRedeemImportHistory(Number(e.target.value)).catch(error=>showAdminMessage(error.message,"error"));
 $("redeemCodeServers").onchange=e=>{const input=e.target.closest("input[type='checkbox']");if(input)input.closest(".redeemServerOption")?.classList.toggle("selected",input.checked)};
-$("redeemGameForm").onsubmit=async e=>{e.preventDefault();const original=$("redeemGameOriginalId").value,payload={game_id:$("redeemGameId").value.trim(),name:$("redeemGameName").value.trim(),display_order:original?Number($("redeemGameOrder").value||0):redeemAdminState.games.length,enabled:$("redeemGameEnabled").value==="true",note:$("redeemGameNote").value.trim()};await apiJson(original?`/api/admin/redeem/games/${encodeURIComponent(original)}`:"/api/admin/redeem/games",{method:original?"PATCH":"POST",body:JSON.stringify(original?{name:payload.name,display_order:payload.display_order,enabled:payload.enabled,note:payload.note}:payload)});clearRedeemGameForm();await loadRedeemAdmin();showAdminMessage("兌換碼遊戲已儲存。","ok")};
+$("redeemGameForm").onsubmit=async e=>{e.preventDefault();const original=$("redeemGameOriginalId").value,gameId=normalizeRedeemGameId($("redeemGameId").value),pattern=/^[a-z0-9][a-z0-9_-]{1,39}$/;if(!pattern.test(gameId)){showAdminMessage("遊戲 ID 須為 2～40 個小寫英數字、底線或連字號，且須以英數字開頭。","error");return}if(original&&gameId!==original&&!redeemGameIdCanRename()){showAdminMessage("目前後端尚未啟用遊戲 ID 更名，請重啟後再試。","error");updateRedeemGameIdEditorState(original);return}if(original&&gameId!==original&&!confirm(`確定將遊戲 ID「${original}」更名為「${gameId}」嗎？\n相關兌換碼、服務器、通知訂閱及其他關聯資料會一起轉移，系統會先建立備份。`))return;const button=e.submitter||$("redeemGameForm").querySelector('button[type="submit"]'),payload={game_id:gameId,name:$("redeemGameName").value.trim(),display_order:original?Number($("redeemGameOrder").value||0):redeemAdminState.games.length,enabled:$("redeemGameEnabled").value==="true",note:$("redeemGameNote").value.trim()};button.disabled=true;try{const body=original?{name:payload.name,display_order:payload.display_order,enabled:payload.enabled,note:payload.note,...(gameId!==original?{game_id:gameId}:{})}:payload;await apiJson(original?`/api/admin/redeem/games/${encodeURIComponent(original)}`:"/api/admin/redeem/games",{method:original?"PATCH":"POST",body:JSON.stringify(body)});if(original&&gameId!==original)invalidateRedeemImportPreview();clearRedeemGameForm();await loadRedeemAdmin();showAdminMessage(original&&gameId!==original?`兌換碼遊戲已由 ${original} 更名為 ${gameId}。` : "兌換碼遊戲已儲存。","ok")}catch(error){showAdminMessage(error.message,"error")}finally{button.disabled=false}};
 $("redeemServerForm").onsubmit=async e=>{e.preventDefault();const id=$("redeemServerId").value,gameId=$("redeemServerGame").value,payload={name:$("redeemServerName").value.trim(),display_order:id?Number($("redeemServerOrder").value||0):redeemServersForGame(gameId).length,enabled:$("redeemServerEnabled").value==="true"};if(!gameId)return alert("請先新增並選擇兌換碼遊戲。");await apiJson(id?`/api/admin/redeem/servers/${encodeURIComponent(id)}`:`/api/admin/redeem/games/${encodeURIComponent(gameId)}/servers`,{method:id?"PATCH":"POST",body:JSON.stringify(payload)});clearRedeemServerForm({keepGame:true});await loadRedeemAdmin();showAdminMessage("服務器已儲存。","ok")};
 $("redeemCodeForm").onsubmit=async e=>{e.preventDefault();const id=$("redeemCodeId").value,gameId=$("redeemCodeGame").value;if(!id)return alert("找不到要編輯的兌換碼，請關閉後由列表重新開啟。");if(!gameId)return alert("請選擇兌換碼遊戲。");const duplicate=updateRedeemCodeDuplicateNotice();if(duplicate)return alert(`此遊戲已有兌換碼「${duplicate.code}」，請按「前往編輯」。`);const server_ids=selectedRedeemServerIds();if(!server_ids.length)return alert("請先選擇服務器。");const payload={game_id:gameId,code:$("redeemCodeValue").value.trim(),source:$("redeemCodeSource").value.trim(),reward:$("redeemCodeReward").value.trim(),start_at:fromDateInput($("redeemCodeStart").value),end_at:fromDateInput($("redeemCodeEnd").value,{endOfDay:true}),server_ids,redeem_url:$("redeemCodeUrl").value.trim(),enabled:true};$("saveRedeemCodeBtn").disabled=true;try{await apiJson(`/api/admin/redeem/codes/${encodeURIComponent(id)}`,{method:"PATCH",body:JSON.stringify(payload)});$("redeemCodeEditorDialog").close();await loadRedeemAdmin();showAdminMessage("兌換碼已更新。","ok")}catch(error){showAdminMessage(error.message,"error");alert(error.message)}finally{if($("redeemCodeEditorDialog").open)updateRedeemCodeDuplicateNotice()}};
-$("redeemGameList").onclick=async e=>{const card=e.target.closest("[data-game-id]");if(!card||redeemGameOrderSaving)return;const game=redeemAdminState.games.find(row=>row.game_id===card.dataset.gameId);if(!game)return;if(e.target.closest(".editRedeemGameBtn")){$("redeemGameOriginalId").value=game.game_id;$("redeemGameId").value=game.game_id;$("redeemGameId").disabled=true;$("redeemGameName").value=game.name;$("redeemGameOrder").value=Number(game.display_order||0);$("redeemGameEnabled").value=String(Boolean(game.enabled));$("redeemGameNote").value=game.note||"";mountAdminEditorLanguage("redeemGameForm",adminRedeemLanguageItem(game),["name"]);$("redeemGameForm").scrollIntoView({block:"nearest"});return}if(e.target.closest(".deleteRedeemGameBtn")){if(!confirm(`確定刪除兌換碼遊戲「${game.name}」嗎？`))return;await apiJson(`/api/admin/redeem/games/${encodeURIComponent(game.game_id)}`,{method:"DELETE",body:"{}"});await loadRedeemAdmin();showAdminMessage("兌換碼遊戲已刪除。","ok")}};
+$("redeemGameList").onclick=async e=>{const card=e.target.closest("[data-game-id]");if(!card||redeemGameOrderSaving)return;const game=redeemAdminState.games.find(row=>row.game_id===card.dataset.gameId);if(!game)return;if(e.target.closest(".editRedeemGameBtn")){$("redeemGameOriginalId").value=game.game_id;$("redeemGameId").value=game.game_id;updateRedeemGameIdEditorState(game.game_id);$("redeemGameName").value=game.name;$("redeemGameOrder").value=Number(game.display_order||0);$("redeemGameEnabled").value=String(Boolean(game.enabled));$("redeemGameNote").value=game.note||"";mountAdminEditorLanguage("redeemGameForm",adminRedeemLanguageItem(game),["name"]);$("redeemGameForm").scrollIntoView({block:"nearest"});return}if(e.target.closest(".deleteRedeemGameBtn")){if(!confirm(`確定刪除兌換碼遊戲「${game.name}」嗎？`))return;await apiJson(`/api/admin/redeem/games/${encodeURIComponent(game.game_id)}`,{method:"DELETE",body:"{}"});await loadRedeemAdmin();showAdminMessage("兌換碼遊戲已刪除。","ok")}};
 $("redeemServerList").onclick=async e=>{const card=e.target.closest("[data-server-id]");if(!card||redeemServerOrderSaving)return;const server=redeemAdminState.servers.find(row=>row.id===card.dataset.serverId);if(!server)return;if(e.target.closest(".editRedeemServerBtn")){$("redeemServerId").value=server.id;$("redeemServerGame").value=server.game_id;$("redeemServerName").value=server.name;$("redeemServerOrder").value=Number(server.display_order||0);$("redeemServerEnabled").value=String(Boolean(server.enabled));return}if(e.target.closest(".deleteRedeemServerBtn")){if(!confirm(`確定刪除服務器「${server.name}」嗎？`))return;await apiJson(`/api/admin/redeem/servers/${encodeURIComponent(server.id)}`,{method:"DELETE",body:"{}"});await loadRedeemAdmin();showAdminMessage("服務器已刪除。","ok")}};
 $("redeemCodeBody").onclick=async e=>{const edit=e.target.closest(".editRedeemCodeBtn"),del=e.target.closest(".deleteRedeemCodeBtn"),id=(edit||del)?.dataset.id;if(!id)return;const code=redeemAdminState.codes.find(row=>row.id===id);if(!code)return;if(edit)return openRedeemCodeEditor(code);if(del){if(!confirm(`確定刪除兌換碼「${code.code}」嗎？`))return;await apiJson(`/api/admin/redeem/codes/${encodeURIComponent(id)}`,{method:"DELETE",body:"{}"});await loadRedeemAdmin();showAdminMessage("兌換碼已刪除。","ok")}};
 
 $("notificationTarget").onchange=updateNotificationRecipientCount;
 $("notificationAdminForm").onsubmit=async e=>{e.preventDefault();const selected=$("notificationTarget").value;const target_scope=selected==='__admins__'?'admins':selected==='__all__'?'all':'user';const result=await apiJson("/api/admin/notifications",{method:"POST",body:JSON.stringify({target_scope,target_email:target_scope==='user'?selected:'',title:$("notificationTitle").value,body:$("notificationBody").value,kind:$("notificationKind").value,link:$("notificationLink").value})});e.target.reset();$("notificationTarget").value='__all__';updateNotificationRecipientCount();showAdminMessage(`通知已發送給${result.target_label||'指定對象'}（${Number(result.recipient_count||1)} 筆）。`,"ok");await Promise.all([loadAdminNotifications(),loadUserNotifications(true)])};$("adminNotificationList").onclick=async e=>{const button=e.target.closest(".deleteAdminNotificationBtn");if(!button)return;if(!confirm("確定刪除這則通知嗎？"))return;await apiJson(`/api/admin/notifications/${encodeURIComponent(button.dataset.id)}`,{method:"DELETE",body:"{}"});await loadAdminNotifications()};$("refreshNotificationsBtn").onclick=loadAdminNotifications;
 
-async function loadAdminBackups(){const result=await apiJson("/api/admin/system/backups");adminBackups=result.backups||[];$("backupSummary").textContent=`目前資料庫：${formatBytes(result.database?.size_bytes||0)}｜完整性：${result.database?.integrity||'—'}｜備份 ${adminBackups.length} 份。`;$("backupTableBody").innerHTML=adminBackups.length?adminBackups.map(item=>`<tr><td>${esc(item.filename)}</td><td>${esc(formatAdminDate(item.modified_at))}</td><td>${esc(formatBytes(item.size_bytes))}</td><td><span class="statusBadge ${item.integrity==='ok'?'ok':'disabled'}">${esc(item.integrity)}</span></td><td><div class="adminActions"><button class="primary restoreBackupBtn" data-name="${esc(item.filename)}" ${item.integrity==='ok'?'':'disabled'}>還原</button><button class="dangerBtn deleteBackupBtn" data-name="${esc(item.filename)}">刪除</button></div></td></tr>`).join(""):'<tr><td colspan="5" class="adminEmpty">目前沒有資料庫備份。</td></tr>'}
+function setBackupPanelBusy(busy){
+ $("backupTableBody").setAttribute("aria-busy",String(busy));
+ ["refreshBackupsBtn","createBackupFromPanelBtn","deleteAllBackupsBtn"].forEach(id=>{$(id).disabled=busy});
+ $("refreshBackupsBtn").textContent=adminBackupLoadPromise?"載入中……":"重新整理";
+}
+function renderAdminBackups(){
+ $("backupSummary").textContent=`目前資料庫：${formatBytes(adminBackupDatabase.size_bytes||0)}｜備份 ${adminBackups.length} 份；列表不自動完整掃描，目前資料庫完整性請至「系統健康」查看。`;
+ $("backupTableBody").innerHTML=adminBackups.length?adminBackups.map(item=>{
+  const checking=adminBackupCheckName===item.filename;
+  const label=checking?"檢查中……":item.integrity==="ok"?"正常":item.integrity==="unchecked"||!item.integrity?"尚未檢查":"檢查未通過";
+  const checked=item.checked_at?`<div class="small">${esc(formatAdminDate(item.checked_at))}</div>`:"";
+  const detail=!checking&&item.integrity&&!["ok","unchecked"].includes(item.integrity)?`<div class="small">${esc(item.integrity)}</div>`:"";
+  return `<tr><td>${esc(item.filename)}</td><td>${esc(formatAdminDate(item.modified_at))}</td><td>${esc(formatBytes(item.size_bytes))}</td><td><span class="statusBadge ${!checking&&item.integrity==='ok'?'ok':'disabled'}">${esc(label)}</span>${checked}${detail}</td><td><div class="adminActions"><button class="secondary checkBackupBtn" data-name="${esc(item.filename)}" ${adminBackupCheckName?'disabled':''}>${checking?'檢查中……':'檢查'}</button><button class="primary restoreBackupBtn" data-name="${esc(item.filename)}" ${item.integrity==='ok'&&!adminBackupCheckName?'':'disabled'}>還原</button><button class="dangerBtn deleteBackupBtn" data-name="${esc(item.filename)}" ${adminBackupCheckName?'disabled':''}>刪除</button></div></td></tr>`;
+ }).join(""):'<tr><td colspan="5" class="adminEmpty">目前沒有資料庫備份。</td></tr>';
+}
+function loadAdminBackups({live=false,current=()=>true}={}){
+ if(adminBackupLoadPromise)return adminBackupLoadPromise;
+ if(adminBackupCheckName)return Promise.resolve(false);
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),15000);
+ if(!live){
+  $("backupSummary").textContent="正在載入備份資料……";
+  if(!adminBackups.length)$("backupTableBody").innerHTML='<tr><td colspan="5" class="adminEmpty">正在載入備份資料……</td></tr>';
+ }
+ adminBackupLoadPromise=(async()=>{
+  try{
+   const result=await apiJson("/api/admin/system/backups",{signal:controller.signal});
+   if(!current())return false;
+   adminBackups=result.backups||[];adminBackupDatabase=result.database||{};renderAdminBackups();
+  }catch(error){
+   if(live)throw error;
+   if(!current())return false;
+   const message=error.name==="AbortError"?"載入逾時，請重新整理再試。":error.message;
+   $("backupSummary").textContent=`備份列表載入失敗：${message}${adminBackups.length?'（保留上次列表）':''}`;
+   if(!adminBackups.length)$("backupTableBody").innerHTML=`<tr><td colspan="5" class="adminEmpty error">${esc(message)}</td></tr>`;
+   return false;
+  }finally{
+   clearTimeout(timer);adminBackupLoadPromise=null;setBackupPanelBusy(!!adminBackupCheckName);
+  }
+ })();
+ setBackupPanelBusy(true);
+ return adminBackupLoadPromise;
+}
+async function checkAdminBackup(name){
+ if(adminBackupCheckName)return;
+ adminBackupCheckName=name;
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
+ try{
+  if(adminBackupLoadPromise)await adminBackupLoadPromise;
+  renderAdminBackups();setBackupPanelBusy(true);
+  const result=await apiJson("/api/admin/system/backups/check",{method:"POST",body:JSON.stringify({filename:name}),signal:controller.signal});
+  const item=adminBackups.find(row=>row.filename===name);
+  if(item)Object.assign(item,{integrity:result.integrity,checked_at:result.checked_at,cached:false});
+  showAdminMessage(result.integrity==="ok"?`備份檢查正常：${name}`:`備份檢查未通過：${name}`,result.integrity==="ok"?"ok":"error");
+ }catch(error){
+  const message=error.name==="AbortError"?"檢查逾時，後端可能仍在處理，請稍候再試。":error.message;
+  showAdminMessage(`備份檢查失敗：${message}`,"error");
+ }finally{
+  clearTimeout(timer);adminBackupCheckName="";renderAdminBackups();setBackupPanelBusy(false);
+ }
+}
 async function createAdminBackup(){const result=await apiJson("/api/admin/system/backup",{method:"POST",body:"{}"});showAdminMessage(`備份完成：${result.filename}`,"ok");await loadAdminBackups()}
 async function deleteAllAdminBackups(){if(!adminBackups.length)return alert("目前沒有可刪除的備份。");const total=adminBackups.reduce((sum,item)=>sum+Number(item.size_bytes||0),0);if(!confirm(`確定一鍵刪除全部 ${adminBackups.length} 份備份嗎？\n總大小：${formatBytes(total)}\n此動作無法復原。`))return;const button=$("deleteAllBackupsBtn");button.disabled=true;try{const result=await apiJson("/api/admin/system/backups/delete-all",{method:"POST",body:"{}"});await loadAdminBackups();showAdminMessage(`已刪除 ${result.deleted_count||0} 份備份，目前沒有資料庫備份。`,"ok");alert("所有資料庫備份已刪除。建議立即建立一份最新備份，以便發生問題時可以回復。")}catch(error){alert(`刪除全部備份失敗：${error.message}`)}finally{button.disabled=false}}
-$("createBackupFromPanelBtn").onclick=createAdminBackup;$("refreshBackupsBtn").onclick=loadAdminBackups;$("deleteAllBackupsBtn").onclick=deleteAllAdminBackups;$("backupTableBody").onclick=async e=>{const restore=e.target.closest(".restoreBackupBtn"),del=e.target.closest(".deleteBackupBtn");const name=(restore||del)?.dataset.name;if(!name)return;if(restore){if(!confirm(`確定還原「${name}」嗎？目前資料會先建立安全備份，完成後可能需要重新登入。`))return;const result=await apiJson("/api/admin/system/backups/restore",{method:"POST",body:JSON.stringify({filename:name})});alert(`資料庫已還原。還原前安全備份：${result.safety_backup}。請重新登入。`);location.reload()}else{if(!confirm(`確定刪除備份「${name}」嗎？`))return;await apiJson(`/api/admin/system/backups/${encodeURIComponent(name)}`,{method:"DELETE",body:"{}"});await loadAdminBackups()}};
+$("createBackupFromPanelBtn").onclick=createAdminBackup;$("refreshBackupsBtn").onclick=loadAdminBackups;$("deleteAllBackupsBtn").onclick=deleteAllAdminBackups;$("backupTableBody").onclick=async e=>{const check=e.target.closest(".checkBackupBtn");if(check)return checkAdminBackup(check.dataset.name);const restore=e.target.closest(".restoreBackupBtn"),del=e.target.closest(".deleteBackupBtn");const name=(restore||del)?.dataset.name;if(!name)return;if(restore){if(!confirm(`確定還原「${name}」嗎？目前資料會先建立安全備份，完成後可能需要重新登入。`))return;const result=await apiJson("/api/admin/system/backups/restore",{method:"POST",body:JSON.stringify({filename:name})});alert(`資料庫已還原。還原前安全備份：${result.safety_backup}。請重新登入。`);location.reload()}else{if(!confirm(`確定刪除備份「${name}」嗎？`))return;await apiJson(`/api/admin/system/backups/${encodeURIComponent(name)}`,{method:"DELETE",body:"{}"});await loadAdminBackups()}};
 
 const EMAIL_STATUS_LABELS={sent:"已寄送",saved:"測試模式已儲存",failed:"失敗"};
 const EMAIL_TYPE_LABELS={verification:"信箱驗證信",password_reset:"密碼重設信",admin_test:"管理員測試郵件",generic:"一般郵件"};
 function emailStatusLabel(value){return EMAIL_STATUS_LABELS[value]||"未知狀態"}
 function emailTypeLabel(value){return EMAIL_TYPE_LABELS[value]||"其他郵件"}
-async function loadAdminEmailLogs(){const params=new URLSearchParams();if($("emailStatusFilter").value)params.set("status",$("emailStatusFilter").value);if($("emailTypeFilter").value)params.set("mail_type",$("emailTypeFilter").value);if($("emailLogSearch").value.trim())params.set("search",$("emailLogSearch").value.trim());const result=await apiJson(`/api/admin/email-logs?${params}`);adminEmailLogs=result.logs||[];const selected=$("emailTypeFilter").value;$("emailTypeFilter").innerHTML='<option value="">全部類型</option>'+(result.mail_types||[]).map(type=>`<option value="${esc(type)}">${esc(emailTypeLabel(type))}</option>`).join("");$("emailTypeFilter").value=selected;$("emailLogsBody").innerHTML=adminEmailLogs.length?adminEmailLogs.map(item=>`<tr><td>${esc(formatAdminDate(item.created_at))}</td><td>${esc(item.recipient)}</td><td>${esc(item.subject)}</td><td>${esc(emailTypeLabel(item.mail_type))}</td><td><span class="statusBadge ${item.status==='failed'?'disabled':'ok'}">${esc(emailStatusLabel(item.status))}</span></td><td class="mailError">${esc(item.error||'—')}</td><td><div class="adminActions">${['verification','password_reset'].includes(item.mail_type)?`<button class="secondary retryEmailBtn" data-id="${item.id}">重寄</button>`:''}<button class="dangerBtn deleteEmailLogBtn" data-id="${item.id}">刪除</button></div></td></tr>`).join(""):'<tr><td colspan="7" class="adminEmpty">沒有符合條件的郵件紀錄。</td></tr>'}
+function adminEmailQuery(){
+ const params=new URLSearchParams();
+ if($("emailStatusFilter").value)params.set("status",$("emailStatusFilter").value);
+ if($("emailTypeFilter").value)params.set("mail_type",$("emailTypeFilter").value);
+ if($("emailLogSearch").value.trim())params.set("search",$("emailLogSearch").value.trim());
+ return params;
+}
+async function loadAdminEmailLogs({current=()=>true}={}){const request=++adminEmailReadToken,params=adminEmailQuery();const result=await apiJson(`/api/admin/email-logs?${params}`);if(request!==adminEmailReadToken||!current()||String(params)!==String(adminEmailQuery()))return false;adminEmailLogs=result.logs||[];const selected=$("emailTypeFilter").value;$("emailTypeFilter").innerHTML='<option value="">全部類型</option>'+(result.mail_types||[]).map(type=>`<option value="${esc(type)}">${esc(emailTypeLabel(type))}</option>`).join("");$("emailTypeFilter").value=selected;$("emailLogsBody").innerHTML=adminEmailLogs.length?adminEmailLogs.map(item=>`<tr><td>${esc(formatAdminDate(item.created_at))}</td><td>${esc(item.recipient)}</td><td>${esc(item.subject)}</td><td>${esc(emailTypeLabel(item.mail_type))}</td><td><span class="statusBadge ${item.status==='failed'?'disabled':'ok'}">${esc(emailStatusLabel(item.status))}</span></td><td class="mailError">${esc(item.error||'—')}</td><td><div class="adminActions">${['verification','password_reset'].includes(item.mail_type)?`<button class="secondary retryEmailBtn" data-id="${item.id}">重寄</button>`:''}<button class="dangerBtn deleteEmailLogBtn" data-id="${item.id}">刪除</button></div></td></tr>`).join(""):'<tr><td colspan="7" class="adminEmpty">沒有符合條件的郵件紀錄。</td></tr>'}
 $("refreshEmailLogsBtn").onclick=loadAdminEmailLogs;$("emailLogSearch").oninput=()=>{clearTimeout(window.__emailSearchTimer);window.__emailSearchTimer=setTimeout(loadAdminEmailLogs,250)};$("emailStatusFilter").onchange=loadAdminEmailLogs;$("emailTypeFilter").onchange=loadAdminEmailLogs;$("testEmailForm").onsubmit=async e=>{e.preventDefault();await apiJson("/api/admin/email/test",{method:"POST",body:JSON.stringify({recipient:$("testEmailRecipient").value})});showAdminMessage("測試郵件已送出。","ok");await loadAdminEmailLogs()};$("emailLogsBody").onclick=async e=>{const retry=e.target.closest(".retryEmailBtn"),del=e.target.closest(".deleteEmailLogBtn");const id=(retry||del)?.dataset.id;if(!id)return;if(retry){await apiJson(`/api/admin/email-logs/${id}/retry`,{method:"POST",body:"{}"});showAdminMessage("郵件已重新產生並寄送。","ok")}else{if(!confirm("確定刪除此郵件紀錄嗎？"))return;await apiJson(`/api/admin/email-logs/${id}`,{method:"DELETE",body:"{}"})}await loadAdminEmailLogs()};
 
 function healthLabel(value){return value?'<span class="healthStatus"><span class="healthDot ok"></span>正常</span>':'<span class="healthStatus"><span class="healthDot error"></span>異常</span>'}
-async function loadAdminHealth(){
+function capacityDelta(value,unit){return value===null||value===undefined?"尚無前一採樣日":`${value>0?'+':value<0?'−':''}${unit==='bytes'?formatBytes(Math.abs(value)):Math.abs(value).toLocaleString()}${unit==='bytes'?'':' 筆'}`}
+function renderCapacityHealth(capacity){
+ const alerts=$("healthCapacityAlerts"),audit=$("healthAuditCapacity");
+ if(!capacity){alerts.textContent="容量預警尚未啟用，請確認後端已更新並重新啟動。";audit.textContent="尚無採樣資料。";return}
+ alerts.innerHTML=(capacity.alerts||[]).map(row=>`<article class="capacityAlert capacitySeverity${Math.max(0,Math.min(3,Number(row.severity)||0))}"><header><strong>${esc(row.name)}</strong><span>${esc(row.severity_label)}</span></header><p>${esc(row.message)}</p></article>`).join("")||'<p class="capacityHealthy">目前沒有容量、備份或資料庫預警。</p>';
+ alerts.insertAdjacentHTML("beforeend",`<p class="small">最近檢查：${esc(formatAdminDate(capacity.checked_at))}</p>${capacity.notification_delivery==='unavailable'?'<p class="capacityDeliveryError">警告狀態無法寫入資料庫，站內通知可能無法送達；請檢查後端日誌。</p>':''}`);
+ const latest=capacity.audit?.latest,history=capacity.audit?.history||[];
+ if(!latest){audit.textContent="尚無採樣資料；若資料庫檢查失敗，請先處理上方警告。";return}
+ audit.innerHTML=`<div class="capacityMetricGrid"><div><span>全站紀錄</span><strong>${Number(latest.record_count||0).toLocaleString()} 筆</strong></div><div><span>紀錄資料內容</span><strong>${esc(formatBytes(latest.content_bytes||0))}</strong></div><div><span>較上一個採樣日：筆數</span><strong>${esc(capacityDelta(capacity.audit.change_count,'count'))}</strong></div><div><span>較上一個採樣日：容量</span><strong>${esc(capacityDelta(capacity.audit.change_bytes,'bytes'))}</strong></div></div><p class="small">每小時採樣，同一天更新同一個採樣點；下列顯示最近 7 個採樣日。容量為 UTF-8 欄位內容總量，不含 SQLite 索引與頁面空間。最近採樣：${esc(formatAdminDate(latest.collected_at))}。</p><table class="capacityTrendTable"><thead><tr><th>採樣日</th><th>紀錄筆數</th><th>資料內容</th></tr></thead><tbody>${history.slice().reverse().map(row=>`<tr><td>${esc(row.sample_day)}</td><td>${Number(row.record_count||0).toLocaleString()}</td><td>${esc(formatBytes(row.content_bytes||0))}</td></tr>`).join("")}</tbody></table>`;
+}
+function renderAdminHealthGames(games,changedGames=null){
+ const host=$("healthGameList"),markup=game=>`<div class="healthRow" data-game="${esc(game.id||"")}"><div><strong>${esc(game.name)}</strong><div class="small">目錄 ${Number(game.catalog_count||0)}｜進度 ${Number(game.progress_count||0)}｜關聯群組 ${Number(game.relations?.groups||0)}／成員 ${Number(game.relations?.members||0)}</div></div><div>${healthLabel(game.catalog_count>0&&game.icon_exists&&game.relations?.ok)}</div></div>`;
+ if(!changedGames){host.innerHTML=games.map(markup).join("");return}
+ for(const game of games){
+  if(!changedGames.has(game.id))continue;
+  const existing=[...host.children].find(row=>row.dataset.game===game.id);
+  if(existing)existing.outerHTML=markup(game);else host.insertAdjacentHTML("beforeend",markup(game));
+ }
+}
+async function loadAdminHealth({live=false,current=()=>true,changed=null,games=null}={}){
+ if(live){
+  const result=await apiJson("/api/admin/system/health?live=true");
+  if(!current())return false;
+  if(changed?.has("health")&&result.capacity)renderCapacityHealth(result.capacity);
+  const feedback=$("healthPendingFeedbackCount");
+  if(feedback&&Number.isSafeInteger(result.pending?.pending_feedback)&&(changed?.has("support")||changed?.has("reports")))feedback.textContent=String(result.pending.pending_feedback);
+  if($("healthFailedEmailCount")&&changed?.has("email"))$("healthFailedEmailCount").textContent=String(Number(result.pending?.failed_emails||0));
+  if($("healthSyncPreviewCount")&&changed?.has("sync"))$("healthSyncPreviewCount").textContent=String(Number(result.pending?.sync_previews||0));
+  if($("healthBackupStats")&&changed?.has("backups"))$("healthBackupStats").innerHTML=`數量：${Number(result.backups?.count||0)}<br>最近：${esc(result.backups?.latest||'尚無')}<br>${esc(formatAdminDate(result.backups?.latest_at))}`;
+  if($("healthDiskStats")&&(changed?.has("health")||changed?.has("backups")))$("healthDiskStats").innerHTML=`可用：${esc(formatBytes(result.disk?.free||0))}<br>已用：${esc(formatBytes(result.disk?.used||0))}<br>總量：${esc(formatBytes(result.disk?.total||0))}`;
+  if(games?.size)renderAdminHealthGames(result.games||[],games);
+  return;
+ }
  $("healthSummary").textContent="正在執行完整健康檢查……";
  try{
   const [result,detail]=await Promise.all([apiJson("/api/admin/system/health"),apiJson("/api/admin/system-health/detail")]);
-  $("healthSummary").innerHTML=`整體狀態：${healthLabel(result.healthy)}｜檢查時間 ${esc(formatAdminDate(result.time))}`;
+  if(!current())return false;
   const checks=result.checks||{};
-  $("healthFeatureGrid").innerHTML=`<div class="adminFeatureCard"><h3>資料庫</h3><p>完整性：${esc(result.database?.integrity||'—')}<br>大小：${esc(formatBytes(result.database?.size_bytes||0))}<br>必要資料表：${checks.required_tables_ok?'齊全':'缺少 '+(result.database?.missing_tables||[]).join('、')}</p></div><div class="adminFeatureCard"><h3>儲存空間</h3><p>可用：${esc(formatBytes(result.disk?.free||0))}<br>已用：${esc(formatBytes(result.disk?.used||0))}<br>總量：${esc(formatBytes(result.disk?.total||0))}</p></div><div class="adminFeatureCard"><h3>郵件</h3><p>模式：${esc(result.mail?.delivery||'—')}<br>伺服器：${esc(result.mail?.host||'—')}:${esc(result.mail?.port||'—')}<br>寄件者：${esc(result.mail?.from||'—')}</p></div><div class="adminFeatureCard"><h3>待處理</h3><p>成就回報：${Number(result.pending?.achievement_reports||0)}<br>客服單：${Number(result.pending?.support_tickets||0)}<br>失敗郵件：${Number(result.pending?.failed_emails||0)}<br>同步預覽：${Number(result.pending?.sync_previews||0)}</p></div><div class="adminFeatureCard"><h3>備份</h3><p>數量：${Number(result.backups?.count||0)}<br>最近：${esc(result.backups?.latest||'尚無')}<br>${esc(formatAdminDate(result.backups?.latest_at))}</p></div><div class="adminFeatureCard"><h3>目錄權限</h3><p>${Object.entries(result.directories||{}).map(([name,row])=>`${esc(name)}：${row.writable?'可寫入':'不可寫入'}`).join('<br>')}</p></div>`;
+  const capacity=result.capacity||detail.capacity;
+  const overallError=detail.status==='error'||Number(capacity?.severity||0)>=2||Object.entries(checks).some(([key,value])=>key!=='capacity_ok'&&value===false);
+  const overallWarning=!overallError&&(detail.status==='warning'||Number(capacity?.severity||0)>0);
+  $("healthSummary").innerHTML=`整體狀態：${overallWarning?'<span class="capacityWarningLabel">提醒</span>':healthLabel(!overallError&&result.healthy)}｜檢查時間 ${esc(formatAdminDate(result.time))}`;
+  renderCapacityHealth(capacity);
+  const feedbackCount=Number.isSafeInteger(result.pending?.pending_feedback)?result.pending.pending_feedback:null;
+  $("healthFeatureGrid").innerHTML=`<div class="adminFeatureCard"><h3>資料庫</h3><p>完整性：${esc(result.database?.integrity||'—')}<br>大小：${esc(formatBytes(result.database?.size_bytes||0))}<br>必要資料表：${checks.required_tables_ok?'齊全':'缺少 '+(result.database?.missing_tables||[]).join('、')}</p></div><div class="adminFeatureCard"><h3>儲存空間</h3><p id="healthDiskStats">可用：${esc(formatBytes(result.disk?.free||0))}<br>已用：${esc(formatBytes(result.disk?.used||0))}<br>總量：${esc(formatBytes(result.disk?.total||0))}</p></div><div class="adminFeatureCard"><h3>郵件</h3><p>模式：${esc(result.mail?.delivery||'—')}<br>伺服器：${esc(result.mail?.host||'—')}:${esc(result.mail?.port||'—')}<br>寄件者：${esc(result.mail?.from||'—')}<br>失敗郵件（累計）：<span id="healthFailedEmailCount">${Number(result.pending?.failed_emails||0)}</span></p></div><div class="adminFeatureCard"><h3>待處理</h3><button type="button" class="secondary" id="healthOpenSupportBtn">待處理回報：<span id="healthPendingFeedbackCount">${feedbackCount??"—"}</span></button></div><div class="adminFeatureCard"><h3>同步</h3><p>有效同步預覽：<span id="healthSyncPreviewCount">${Number(result.pending?.sync_previews||0)}</span></p></div><div class="adminFeatureCard"><h3>備份</h3><p id="healthBackupStats">數量：${Number(result.backups?.count||0)}<br>最近：${esc(result.backups?.latest||'尚無')}<br>${esc(formatAdminDate(result.backups?.latest_at))}</p></div><div class="adminFeatureCard"><h3>目錄權限</h3><p>${Object.entries(result.directories||{}).map(([name,row])=>`${esc(name)}：${row.writable?'可寫入':'不可寫入'}`).join('<br>')}</p></div>`;
+  $("healthOpenSupportBtn").onclick=()=>switchAdminTab("support");
+  // Older running backends already expose the deduplicated count on the overview.
+  if(feedbackCount==null){
+   const countNode=$("healthPendingFeedbackCount");
+   void apiJson("/api/admin/dashboard/overview").then(({work})=>{
+    if(countNode.isConnected&&Number.isSafeInteger(work?.pending_feedback))countNode.textContent=String(work.pending_feedback);
+   }).catch(()=>{});
+  }
   $("healthDetailList").innerHTML=(detail.checks||[]).map(row=>{const d=row.details&&typeof row.details==='object'?row.details:{};const extra=[];if(d.size_bytes!==undefined)extra.push(`大小 ${formatBytes(Number(d.size_bytes||0))}`);if(d.modified_at)extra.push(`最後修改 ${formatAdminDate(d.modified_at)}`);if(d.backend_running!==undefined)extra.push(`後端 ${d.backend_running?'執行中':'未執行'}`);if(d.journal_mode)extra.push(`模式 ${d.journal_mode}`);if(d.checkpoint&&typeof d.checkpoint==='object'&&!d.checkpoint.error)extra.push(`checkpoint：忙碌 ${Number(d.checkpoint.busy||0)}／日誌頁 ${Number(d.checkpoint.log_frames||0)}／已寫回 ${Number(d.checkpoint.checkpointed_frames||0)}`);if(d.action_required!==undefined)extra.push(d.action_required?'需要管理員處理':'無須處理');return `<div class="healthDetailRow"><div><strong>${esc(row.name)}</strong><div class="small">${esc(row.message||'')}</div>${extra.length?`<div class="small">${esc(extra.join('｜'))}</div>`:''}</div><span class="${esc(row.status)}">${row.status==='ok'?'正常':row.status==='warning'?'警告':'異常'}</span></div>`}).join("")||'<div class="adminEmpty">沒有技術檢查結果。</div>';
-  $("healthGameList").innerHTML=(result.games||[]).map(game=>`<div class="healthRow"><div><strong>${esc(game.name)}</strong><div class="small">目錄 ${Number(game.catalog_count||0)}｜進度 ${Number(game.progress_count||0)}｜關聯群組 ${Number(game.relations?.groups||0)}／成員 ${Number(game.relations?.members||0)}</div></div><div>${healthLabel(game.catalog_count>0&&game.icon_exists&&game.relations?.ok)}</div></div>`).join("");
- }catch(err){$("healthSummary").textContent=`健康檢查失敗：${err.message}`;$("healthDetailList").innerHTML=`<div class="adminEmpty error">${esc(err.message)}</div>`}
+  renderAdminHealthGames(result.games||[]);
+ }catch(err){if(current()){$("healthSummary").textContent=`健康檢查失敗：${err.message}`;$("healthDetailList").innerHTML=`<div class="adminEmpty error">${esc(err.message)}</div>`}return false}
 }
-$("refreshHealthBtn").onclick=loadAdminHealth;
+$("refreshHealthBtn").onclick=async()=>reportAdminIntent("run_health_check","","",(await loadAdminHealth())!==false);
 
-async function loadSecurityAdmin(){await loadBlocks();$("accountMergeCard").hidden=!isSiteOwner();if(!isSiteOwner())return;if(!adminUsers.length)await loadAdminUsers();const options=adminUsers.map(u=>`<option value="${esc(u.id)}">${esc(u.email)}（${u.is_site_owner?"站長":u.role==="admin"?"管理員":"一般用戶"}）</option>`).join("");$("mergeSource").innerHTML='<option value="">選擇來源帳號</option>'+options;$("mergeTarget").innerHTML='<option value="">選擇目標帳號</option>'+options}
-async function loadBlocks(){const r=await apiJson("/api/admin/blocks");adminBlocks=r.blocks||[];$("blockList").innerHTML=adminBlocks.length?adminBlocks.map(b=>`<article class="listItem"><h4>${esc(b.kind.toUpperCase())}：${esc(b.value_key)}</h4><p>${esc(b.reason||"未填原因")}</p><div class="listItemActions"><button class="dangerBtn deleteBlockBtn" data-id="${esc(b.id)}">移除</button></div></article>`).join(""):'<div class="adminEmpty">封鎖名單為空。</div>'}
+async function loadSecurityAdmin({live=false,current=()=>true,changed=null}={}){
+ if(!live||!changed||changed.has("security"))if(await loadBlocks(current)===false)return false;
+ if(!current())return false;
+ $("accountMergeCard").hidden=!isSiteOwner();
+ if(!isSiteOwner()||(live&&changed&&!changed.has("users")))return;
+ if(!adminUsers.length||(live&&changed?.has("users"))){
+  const result=await apiJson("/api/admin/users");if(!current()||!isSiteOwner())return false;
+  adminUsers=result.users||[];adminUserGames=result.games||[];
+ }
+ const options=adminUsers.map(u=>`<option value="${esc(u.id)}">${esc(u.email)}（${u.is_site_owner?"站長":u.role==="admin"?"管理員":"一般用戶"}）</option>`).join("");
+ for(const [id,label] of [["mergeSource","選擇來源帳號"],["mergeTarget","選擇目標帳號"]]){
+  const field=$(id),selected=field.value;field.innerHTML=`<option value="">${label}</option>`+options;
+  if([...field.options].some(option=>option.value===selected))field.value=selected;
+ }
+}
+async function loadBlocks(current=()=>true){const r=await apiJson("/api/admin/blocks");if(!current())return false;adminBlocks=r.blocks||[];$("blockList").innerHTML=adminBlocks.length?adminBlocks.map(b=>`<article class="listItem"><h4>${esc(b.kind.toUpperCase())}：${esc(b.value_key)}</h4><p>${esc(b.reason||"未填原因")}</p><div class="listItemActions"><button class="dangerBtn deleteBlockBtn" data-id="${esc(b.id)}">移除</button></div></article>`).join(""):'<div class="adminEmpty">封鎖名單為空。</div>'}
 $("blockForm").onsubmit=async e=>{e.preventDefault();const result=await apiJson("/api/admin/blocks",{method:"POST",body:JSON.stringify({kind:$("blockKind").value,value:$("blockValue").value,reason:$("blockReason").value,active:true})});e.target.reset();await loadBlocks();showAdminMessage(`封鎖已建立。已自動登出 ${Number(result.logged_out_users||0)} 個符合帳號，共清除 ${Number(result.logged_out_sessions||0)} 個登入階段。`,"ok")};$("blockList").onclick=async e=>{const b=e.target.closest(".deleteBlockBtn");if(!b)return;await apiJson(`/api/admin/blocks/${encodeURIComponent(b.dataset.id)}`,{method:"DELETE",body:"{}"});await loadBlocks();if(isSiteOwner())await loadAdminUsers()};
 $("mergeForm").onsubmit=async e=>{e.preventDefault();const source_user_id=$("mergeSource").value,target_user_id=$("mergeTarget").value;if(!source_user_id||!target_user_id)return alert("請選擇來源與目標帳號。");if(!confirm("合併後來源帳號會被永久刪除，確定繼續嗎？"))return;await apiJson("/api/admin/users/merge",{method:"POST",body:JSON.stringify({source_user_id,target_user_id})});showAdminMessage("帳號合併完成。","ok");await loadAdminUsers();await loadSecurityAdmin()};
 
 // ----- 管理員：客服單 -----
 function renderReportContext(ticket){const r=ticket.achievement_report;if(!r)return "";return `<div class="adminSupportTicketMeta"><span>${esc(r.game_name||r.game_id)}</span><span>成就：${esc(r.achievement_name)}</span><span>ID：${esc(r.achievement_id)}</span><span>類型：${esc(r.report_type)}</span></div>`}
 function filteredAdminTickets(){const search=$("adminSupportSearch").value.trim().toLocaleLowerCase(),status=$("adminSupportStatusFilter").value,priority=$("adminSupportPriorityFilter").value;return adminTickets.filter(ticket=>{if(status&&ticket.status!==status)return false;if(priority&&ticket.priority!==priority)return false;if(!search)return true;const text=[ticket.id,ticket.subject,ticket.email,...(ticket.messages||[]).flatMap(message=>[message.message,message.sender_email])].map(value=>String(value||"")).join(" ").toLocaleLowerCase();return text.includes(search)})}
-function renderAdminSupport(){const rows=filteredAdminTickets();$("adminSupportResultSummary").textContent=`顯示 ${rows.length}／${adminTickets.length} 筆客服單。`;if(!rows.some(ticket=>String(ticket.id)===String(selectedAdminTicketId)))selectedAdminTicketId=rows.length?String(rows[0].id):"";$("adminSupportList").innerHTML=rows.length?rows.map(t=>{const selected=String(t.id)===String(selectedAdminTicketId);return `<button type="button" class="adminSupportTicketItem ${selected?"active":""}" data-ticket-select-id="${esc(t.id)}" aria-pressed="${selected?"true":"false"}"><span class="adminSupportTicketHeading"><strong>${esc(t.subject)}</strong><span class="statusBadge ${t.status==="resolved"||t.status==="closed"?"ok":"pending"}">${esc(ticketStatusLabel(t.status))}</span></span><span class="adminSupportTicketSummary"><span>優先級：${esc(ticketPriorityLabel(t.priority))}</span><time>更新：${esc(formatAdminDate(t.updated_at))}</time></span></button>`}).join(""):'<div class="adminEmpty">目前沒有符合篩選條件的客服單。</div>';const ticket=rows.find(row=>String(row.id)===String(selectedAdminTicketId));$("adminSupportDetail").innerHTML=ticket?`<article class="adminSupportTicketDetailCard" data-ticket-id="${esc(ticket.id)}" data-ticket-version="${esc(ticket.version||'')}"><header class="adminSupportTicketDetailHead"><div><h3>${esc(ticket.subject)}</h3><p>${esc(ticket.email||"已刪除帳號")}</p></div><span class="statusBadge ${ticket.status==="resolved"||ticket.status==="closed"?"ok":"pending"}">${esc(ticketStatusLabel(ticket.status))}</span></header><div class="adminSupportTicketMeta"><span>編號：${esc(ticket.id)}</span><span>優先級：${esc(ticketPriorityLabel(ticket.priority))}</span><span>更新：${esc(formatAdminDate(ticket.updated_at))}</span></div>${renderReportContext(ticket)}${renderTicketMessages(ticket.messages)}<div class="formGrid adminSupportTicketForm"><label class="full">管理員回覆<textarea class="compactText adminTicketReplyText"></textarea></label><label>狀態<select class="adminTicketStatus">${ticketStatusOptions(ticket.status)}</select></label><label>優先級<select class="adminTicketPriority">${ticketPriorityOptions(ticket.priority)}</select></label><div class="adminFormActions full"><button class="secondary updateTicketBtn">只更新狀態</button><button class="primary replyTicketBtn">回覆並更新</button><button class="dangerBtn deleteAdminTicketBtn">刪除客服單</button></div></div></article>`:'<div class="adminEmpty">請從清單選擇客服單。</div>'}
-async function loadAdminSupport(){const r=await apiJson("/api/admin/support/tickets");adminTickets=r.tickets||[];renderAdminSupport()}
-$("refreshSupportBtn").onclick=loadAdminSupport;$("adminSupportSearch").oninput=renderAdminSupport;$("adminSupportStatusFilter").onchange=$("adminSupportPriorityFilter").onchange=renderAdminSupport;$("clearAdminSupportFiltersBtn").onclick=()=>{$("adminSupportSearch").value="";$("adminSupportStatusFilter").value="";$("adminSupportPriorityFilter").value="";renderAdminSupport()};$("adminSupportReader").onclick=async e=>{
+function rememberAdminSupportDraft(){
+ const card=$("adminSupportDetail").querySelector("[data-ticket-id]");
+ if(!card)return null;
+ const id=card.dataset.ticketId,reply=card.querySelector(".adminTicketReplyText").value;
+ const edited=selector=>{
+  const field=card.querySelector(selector);
+  return field.selectedOptions[0]?.defaultSelected?undefined:field.value;
+ };
+ const status=edited(".adminTicketStatus"),priority=edited(".adminTicketPriority");
+ if(!reply&&status===undefined&&priority===undefined){adminSupportDrafts.delete(id);return null}
+ const draft={reply,status,priority,version:card.dataset.ticketVersion};
+ adminSupportDrafts.set(id,draft);return draft;
+}
+function clearAdminSupportSession(){
+ adminSupportDrafts.clear();adminSupportSaving.clear();adminSupportReadToken++;
+ adminTickets=[];selectedAdminTicketId="";$("adminSupportDetail").replaceChildren();$("adminSupportList").replaceChildren();
+ adminLiveSnapshot=null;adminLivePending=null;adminLiveViewEpoch++;
+}
+function renderAdminSupport({live=false}={}){
+ const detail=$("adminSupportDetail"),existing=detail.querySelector("[data-ticket-id]"),draft=rememberAdminSupportDraft();
+ const rows=filteredAdminTickets();$("adminSupportResultSummary").textContent=`顯示 ${rows.length}／${adminTickets.length} 筆客服單。`;if(!(live&&draft)&&!rows.some(ticket=>String(ticket.id)===String(selectedAdminTicketId)))selectedAdminTicketId=rows.length?String(rows[0].id):"";$("adminSupportList").innerHTML=rows.length?rows.map(t=>{const selected=String(t.id)===String(selectedAdminTicketId);return `<button type="button" class="adminSupportTicketItem ${selected?"active":""}" data-ticket-select-id="${esc(t.id)}" aria-pressed="${selected?"true":"false"}"><span class="adminSupportTicketHeading"><strong>${esc(t.subject)}</strong><span class="statusBadge ${t.status==="resolved"||t.status==="closed"?"ok":"pending"}">${esc(ticketStatusLabel(t.status))}</span></span><span class="adminSupportTicketSummary"><span>優先級：${esc(ticketPriorityLabel(t.priority))}</span><time>更新：${esc(formatAdminDate(t.updated_at))}</time></span></button>`}).join(""):'<div class="adminEmpty">目前沒有符合篩選條件的客服單。</div>';const ticket=adminTickets.find(row=>String(row.id)===String(selectedAdminTicketId));
+ if(live&&existing&&existing.dataset.ticketId===selectedAdminTicketId){
+  if(!ticket||String(ticket.version||"")!==existing.dataset.ticketVersion){
+   if(draft||adminSupportSaving.has(selectedAdminTicketId)){
+    $("adminSupportDraftNotice").textContent="此客服單有新變更。草稿已保留；請先按「重新整理」確認最新內容。";
+    $("adminSupportDraftNotice").hidden=false;
+    return;
+   }
+  }else return;
+ }
+ const scroll=detail.scrollTop,active=document.activeElement;
+ const field=existing?.contains(active)?[".adminTicketReplyText",".adminTicketStatus",".adminTicketPriority"].find(selector=>active.matches(selector)):null;
+ const selection=field===".adminTicketReplyText"?[active.selectionStart,active.selectionEnd,active.selectionDirection]:null;
+ detail.innerHTML=ticket?`<article class="adminSupportTicketDetailCard" data-ticket-id="${esc(ticket.id)}" data-ticket-version="${esc(ticket.version||'')}"><header class="adminSupportTicketDetailHead"><div><h3>${esc(ticket.subject)}</h3><p>${esc(ticket.email||"已刪除帳號")}</p></div><span class="statusBadge ${ticket.status==="resolved"||ticket.status==="closed"?"ok":"pending"}">${esc(ticketStatusLabel(ticket.status))}</span></header><div class="adminSupportTicketMeta"><span>編號：${esc(ticket.id)}</span><span>優先級：${esc(ticketPriorityLabel(ticket.priority))}</span><span>更新：${esc(formatAdminDate(ticket.updated_at))}</span></div><p class="authMessage" id="adminSupportDraftNotice" role="status" hidden></p>${renderReportContext(ticket)}${renderTicketMessages(ticket.messages)}<div class="formGrid adminSupportTicketForm"><label class="full">管理員回覆<textarea class="compactText adminTicketReplyText"></textarea></label><label>狀態<select class="adminTicketStatus">${ticketStatusOptions(ticket.status)}</select></label><label>優先級<select class="adminTicketPriority">${ticketPriorityOptions(ticket.priority)}</select></label><div class="adminFormActions full"><button class="secondary updateTicketBtn">只更新狀態</button><button class="primary replyTicketBtn">回覆並更新</button><button class="dangerBtn deleteAdminTicketBtn">刪除客服單</button></div></div></article>`:'<div class="adminEmpty">請從清單選擇客服單。</div>'
+ if(!ticket)return;
+ const id=String(ticket.id),saved=adminSupportDrafts.get(id);
+ if(saved){
+  detail.querySelector(".adminTicketReplyText").value=saved.reply;
+  if(saved.status!==undefined)detail.querySelector(".adminTicketStatus").value=saved.status;
+  if(saved.priority!==undefined)detail.querySelector(".adminTicketPriority").value=saved.priority;
+  if(saved.version!==String(ticket.version||"")){
+   $("adminSupportDraftNotice").textContent="已載入最新客服單內容，先前草稿已保留。請確認後再送出。";
+   $("adminSupportDraftNotice").hidden=false;
+  }
+ }
+ if(existing?.dataset.ticketId===id){
+  const restored=field?detail.querySelector(field):null;
+  restored?.focus({preventScroll:true});if(selection&&restored)restored.setSelectionRange(...selection);
+  detail.scrollTop=scroll;
+ }
+}
+async function loadAdminSupport({live=false,current=()=>true}={}){
+ const token=++adminSupportReadToken;
+ const r=await apiJson("/api/admin/support/tickets");
+ if(token!==adminSupportReadToken||!current())return false;
+ adminTickets=r.tickets||[];renderAdminSupport({live});
+}
+$("refreshSupportBtn").onclick=()=>scheduleAdminEntryRead("support");$("adminSupportSearch").oninput=renderAdminSupport;$("adminSupportStatusFilter").onchange=$("adminSupportPriorityFilter").onchange=renderAdminSupport;$("clearAdminSupportFiltersBtn").onclick=()=>{$("adminSupportSearch").value="";$("adminSupportStatusFilter").value="";$("adminSupportPriorityFilter").value="";renderAdminSupport()};$("adminSupportReader").onclick=async e=>{
  const selection=e.target.closest("[data-ticket-select-id]");if(selection){selectedAdminTicketId=selection.dataset.ticketSelectId;renderAdminSupport();return}
  const reply=e.target.closest(".replyTicketBtn"),update=e.target.closest(".updateTicketBtn"),del=e.target.closest(".deleteAdminTicketBtn");if(!reply&&!update&&!del)return;
- const card=(reply||update||del).closest("[data-ticket-id]"),id=card.dataset.ticketId;
- if(del){if(!confirm("確定永久刪除此客服單及全部對話嗎？"))return;await apiJson(`/api/admin/support/tickets/${encodeURIComponent(id)}`,{method:"DELETE",body:"{}"});selectedAdminTicketId="";return loadAdminSupport()}
+ const card=(reply||update||del).closest("[data-ticket-id]"),id=card.dataset.ticketId,actor=currentUser?.id;
+ const sameAdmin=()=>currentUser?.role==="admin"&&currentUser.id===actor;
+ if(adminSupportSaving.has(id))return;
+ if(del){
+  if(!confirm("確定永久刪除此客服單及全部對話嗎？"))return;
+  try{
+   await apiJson(`/api/admin/support/tickets/${encodeURIComponent(id)}`,{method:"DELETE",body:"{}"});
+   if(!sameAdmin())return;
+   if(card.isConnected)card.remove();adminSupportDrafts.delete(id);if(selectedAdminTicketId===id)selectedAdminTicketId="";
+   await loadAdminSupport();
+  }catch(error){showAdminMessage(error.message,"error")}
+  return;
+ }
  const status=card.querySelector(".adminTicketStatus").value,priority=card.querySelector(".adminTicketPriority").value,expected_version=card.dataset.ticketVersion||undefined,draft=card.querySelector(".adminTicketReplyText").value;
  if(reply&&!draft.trim())return alert("請輸入回覆內容。");
+ rememberAdminSupportDraft();adminSupportSaving.add(id);
  try{
   if(update)await apiJson(`/api/admin/support/tickets/${encodeURIComponent(id)}`,{method:"PATCH",body:JSON.stringify({status,priority,expected_version})});
   else await apiJson(`/api/admin/support/tickets/${encodeURIComponent(id)}/reply`,{method:"POST",body:JSON.stringify({message:draft,status,priority,expected_version})});
+  if(!sameAdmin())return;
+  if(card.isConnected){
+   const editor=card.querySelector(".adminTicketReplyText");
+   if(reply&&editor.value===draft)editor.value="";
+   for(const [selector,value] of [[".adminTicketStatus",status],[".adminTicketPriority",priority]]){
+    const field=card.querySelector(selector),previous=field.value;
+    for(const option of field.options)option.defaultSelected=option.value===value;
+    field.value=previous;
+   }
+   rememberAdminSupportDraft();
+  }else{
+   const saved=adminSupportDrafts.get(id);
+   if(saved){if(reply&&saved.reply===draft)saved.reply="";if(saved.status===status)saved.status=undefined;if(saved.priority===priority)saved.priority=undefined}
+  }
+ }catch(error){
+  if(!sameAdmin())return;
+  if(error.status!==409&&!error.message.includes("客服單已有新內容")){showAdminMessage(error.message,"error");return}
+  try{await loadAdminSupport()}catch{} // Keep the unsent draft even if reading the new thread fails.
+  showAdminMessage(`${error.message}；未送出的草稿已保留。`,"error");
+  return;
+ }finally{adminSupportSaving.delete(id)}
+ try{
   await loadAdminSupport();
  }catch(error){
-  if(!error.message.includes("客服單已有新內容"))throw error;
-  $("adminSupportSearch").value="";$("adminSupportStatusFilter").value="";$("adminSupportPriorityFilter").value="";selectedAdminTicketId=id;
-  await loadAdminSupport();
-  const refreshed=$("adminSupportDetail").querySelector(".adminTicketReplyText");if(refreshed)refreshed.value=draft;
-  alert(error.message);
+  showAdminMessage(`客服單已更新，列表暫時讀取失敗：${error.message}`,"error");
+  // Retry only the GET, never the reply/status mutation.
+  if(adminViewKey()==="support")adminLivePending={key:"support",changed:new Set(["support"]),games:new Set(),failures:0,retryAt:0};
  }
 };
 
@@ -3111,6 +3540,7 @@ function notifyHubAuthChanged(){
 
 async function enterGuest(){
  currentUser=null;
+ clearAdminSupportSession();
  loadGuestProgress();
  updateAccountHeader();
  syncSiteOwnerAdminAccess();
@@ -3146,6 +3576,7 @@ async function refreshSharedAuthState(){
    const next=result.authenticated?result.user:null;
    if(next){
     const changed=!currentUser||currentUser.id!==next.id||currentUser.email!==next.email||currentUser.role!==next.role||Boolean(currentUser.is_site_owner)!==Boolean(next.is_site_owner);
+    if(currentUser&&(currentUser.id!==next.id||next.role!=="admin"&&currentUser.role==="admin"))clearAdminSupportSession();
     if(changed)await enterAccount(next);else updateAccountHeader();
    }else if(currentUser){await enterGuest()}
    else updateAccountHeader();
@@ -3195,7 +3626,7 @@ $("overviewScanAllBtn").onclick=()=>openGovernanceCenter({scan:true});
 $("overviewOpenSyncBtn").onclick=()=>switchAdminTab("sync");
 $("overviewOpenRedeemBtn").onclick=()=>switchAdminTab("redeem");
 $("dashboardGameGrid").onclick=async e=>{const expand=e.target.closest('.dashboardGameExpand');if(expand){const card=expand.closest('.dashboardGameCard'),expanded=card.classList.toggle('mobileExpanded');expand.setAttribute('aria-expanded',expanded?'true':'false');expand.setAttribute('aria-label',`${expanded?'收合':'展開'} ${card.querySelector('h3')?.textContent||'遊戲'} 詳細資料`);return}const button=e.target.closest('.dashboardGameManage');if(!button)return;if(adminCategoryOrderSaving)return showAdminMessage("分類順序正在儲存，完成後即可切換遊戲。","error");adminSelectedGame=button.dataset.game;localStorage.setItem('achievement_admin_game',adminSelectedGame);$("adminGameSelect").value=adminSelectedGame;syncAdminSelectedGame();if(button.dataset.target==='governance')return openGovernanceCenter();switchAdminTab(button.dataset.target)};
-const adminGameSelect=$("adminGameSelect");adminGameSelect.value=["wuwa","hsr","genshin","zzz","nte"].includes(adminSelectedGame)?adminSelectedGame:"wuwa";syncAdminSelectedGame();const refreshAdminGameHint=()=>{$("adminGameHint").textContent=`目前管理：${adminSelectedGameName(currentAdminGame())}。成就類別、成就管理、關聯、攻略審查與同步都會套用到此遊戲；所有回報統一於客服單處理。`};adminGameSelect.addEventListener("change",async()=>{syncAdminSelectedGame();adminCatalogLoadToken++;adminReportsLoadToken++;adminCatalogLoadedGame="";refreshAdminGameHint();if(!$("adminPanelCategories").hidden)await loadAdminCategories();if(!$("adminPanelAchievements").hidden)await loadAdminAchievements();if(!$("adminPanelRelations").hidden)await loadAdminRelations();if(!$("adminPanelReports").hidden)await loadAdminReports();if(!$("adminPanelGuides").hidden)await loadAdminGuides();if(!$("adminPanelSync").hidden)prepareAdminSyncPanel()});adminGameSelect.addEventListener("input",()=>{syncAdminSelectedGame();refreshAdminGameHint()});window.addEventListener("pageshow",()=>{adminGameSelect.value=["wuwa","hsr","genshin","zzz","nte"].includes(localStorage.getItem("achievement_admin_game"))?localStorage.getItem("achievement_admin_game"):adminGameSelect.value;syncAdminSelectedGame();refreshAdminGameHint()});refreshAdminGameHint();
+const adminGameSelect=$("adminGameSelect");adminGameSelect.value=["wuwa","hsr","genshin","zzz","nte"].includes(adminSelectedGame)?adminSelectedGame:"wuwa";syncAdminSelectedGame();const refreshAdminGameHint=()=>{$("adminGameHint").textContent=`目前管理：${adminSelectedGameName(currentAdminGame())}。成就類別、成就管理、關聯、攻略審查與同步都會套用到此遊戲；所有回報統一於客服單處理。`};adminGameSelect.addEventListener("change",()=>{syncAdminSelectedGame();adminCatalogLoadToken++;adminReportsLoadToken++;adminCatalogLoadedGame="";refreshAdminGameHint();adminLiveViewEpoch++;adminLivePending=null;const tab=adminActiveTab();if(tab==="sync"){if(isDirectSyncGame(currentAdminGame()))prepareAdminSyncPanel()}else if(adminLiveGameScoped(tab))scheduleAdminEntryRead(tab)});adminGameSelect.addEventListener("input",()=>{syncAdminSelectedGame();refreshAdminGameHint()});window.addEventListener("pageshow",()=>{adminGameSelect.value=["wuwa","hsr","genshin","zzz","nte"].includes(localStorage.getItem("achievement_admin_game"))?localStorage.getItem("achievement_admin_game"):adminGameSelect.value;syncAdminSelectedGame();refreshAdminGameHint()});refreshAdminGameHint();
 
 $("adminBtn").onclick=async()=>{
  if(!currentUser||currentUser.role!=="admin")return;
@@ -3203,6 +3634,7 @@ $("adminBtn").onclick=async()=>{
  restoreAdminTab();
 };
 $("closeAdminBtn").onclick=()=>$("adminDialog").close();
+$("adminDialog").addEventListener("close",()=>{adminLiveViewEpoch++;adminLivePending=null});
 $("adminDialog").addEventListener("click",event=>{const button=event.target.closest?.(".adminTabButton[data-admin-tab]");if(!button)return;showAdminMessage("");switchAdminTab(button.dataset.adminTab)});
 $("mobileAdminTabSelect").onchange=()=>{showAdminMessage("");switchAdminTab($("mobileAdminTabSelect").value)};
 $("openAdminNavigationBtn").onclick=()=>setAdminNavigationOpen(true);

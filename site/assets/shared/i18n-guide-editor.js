@@ -1,11 +1,12 @@
 (function(){
  'use strict';
- const codes={'zh-Hant':'zh_tw',en:'en',ja:'ja','zh-Hans':'zh_cn'};
+ const codes={'zh-Hant':'zh_tw',en:'en',ja:'ja','zh-Hans':'zh_cn',ko:'ko'};
  const labels={
   'zh-Hant':{spoiler:'暴雷／反黑',sticker:'貼圖／GIF'},
   en:{spoiler:'Spoiler',sticker:'Stickers / GIF'},
   ja:{spoiler:'ネタバレ',sticker:'スタンプ／GIF'},
-  'zh-Hans':{spoiler:'剧透／隐藏',sticker:'贴图／GIF'}
+  'zh-Hans':{spoiler:'剧透／隐藏',sticker:'贴图／GIF'},
+  ko:{spoiler:'스포일러',sticker:'스티커 / GIF'}
  };
  const language=()=>window.MiloraI18n?.getLanguage()||'zh-Hant';
  function nativeLanguage(){

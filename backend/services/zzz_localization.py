@@ -8,8 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping
 
 REPOSITORY = 'https://git.mero.moe/dimbreath/ZenlessData'
-LANGUAGES = {'en': 'EN', 'ja': 'JA', 'zh-Hans': ''}
-ARCADE_PREFIXES = {'en': '[Arcade] ', 'ja': '【アーケード】', 'zh-Hans': '【街机】'}
+LANGUAGES = {'en': 'EN', 'ja': 'JA', 'zh-Hans': '', 'ko': 'KO'}
+ARCADE_PREFIXES = {'en': '[Arcade] ', 'ja': '【アーケード】', 'zh-Hans': '【街机】', 'ko': '【아케이드】'}
 
 
 def build_zzz_localizations(bundle: Any, parsed: Any, languages: Mapping[str, Mapping[str, Any]], *, commit: str) -> dict:

@@ -21,7 +21,7 @@
   };
   // IIS/ARR cannot safely carry a persistent stream in this site's app pool.
   // Poll only the tiny revision marker; regular page data is loaded on change.
-  const revisionUrl = location.pathname.startsWith('/api/private/') ? '/api/live-revision?private=true' : '/api/live-revision';
+  const revisionUrl = '/api/live-revision';
   let revision = null;
   let timer = 0;
   let controller = null;
